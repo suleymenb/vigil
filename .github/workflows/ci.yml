@@ -47,6 +47,19 @@ jobs:
           Stop-Job $job -ErrorAction SilentlyContinue
           $f = Get-Item "$env:RUNNER_TEMP\t.pcapng"
           if ($f.Length -lt 1000) { Write-Error "capture is empty ($($f.Length) bytes)"; exit 1 }
+      # The report on a real Ubuntu host, as root: this job's own apt installs
+      # and sudo commands must show up as recent changes.
+      - name: Report with recent changes (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo ./target/debug/vigil report --sample-ms 300 > "$RUNNER_TEMP/report.md"
+          sed -n '/^## Recent changes/,/^## Processes/p' "$RUNNER_TEMP/report.md" | head -24
+          grep -q '^## Recent changes' "$RUNNER_TEMP/report.md"
+          grep -Eq '^\| .* \| package \| .*(installed|upgraded)' "$RUNNER_TEMP/report.md"
+          grep -Eq '^\| .* \| sudo \| .* ran' "$RUNNER_TEMP/report.md"
+          grep -Eq '^\| .* \| boot \| system booted' "$RUNNER_TEMP/report.md"
+          sudo ./target/debug/vigil report -f json --sample-ms 300 | python3 -c "import json,sys; r=json.load(sys.stdin); print('iowait', r['cpu'].get('iowait_pct'), 'steal', r['cpu'].get('steal_pct'), 'host problems', r['host_problems']); assert r['cpu'].get('iowait_pct') is not None"
       # vigil fleet against a real sshd: this machine asked over SSH, twice.
       - name: Fleet over SSH (localhost)
         if: runner.os == 'Linux'

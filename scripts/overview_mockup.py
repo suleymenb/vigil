@@ -117,7 +117,7 @@ def tab_row(active="Overview"):
     shrink to their key, longest names first, until the row fits)."""
     tabs = [("1", "Overview"), ("2", "Procs"), ("3", "Network"), ("4", "Sockets"), ("5", "Files"), ("6", "Storage"),
             ("7", "Routes"), ("8", "Probes"), ("9", "Firewall"), ("0", "Containers"), ("S", "System"), ("U", "Users"),
-            ("W", "Troubleshoot")]
+            ("A", "Timeline"), ("W", "Troubleshoot")]
     short = [False] * len(tabs)
     total = lambda: sum((1 if s else len(k) + 1 + len(t)) + 2 for (k, t), s in zip(tabs, short)) + len(tabs) - 1
     for i in sorted((i for i, (_, t) in enumerate(tabs) if t != active), key=lambda i: -len(tabs[i][1])):

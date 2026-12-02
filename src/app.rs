@@ -2780,7 +2780,8 @@ mod key_tests {
     /// subject, and every one of them turns into a finding with an action.
     #[test]
     fn host_checks_become_badges_and_findings() {
-        let s = Sampler::new();
+        let mut s = Sampler::new();
+        s.cpu_split = Some(crate::collect::system::CpuSplit { user: 20.0, system: 10.0, iowait: 42.0, steal: 18.0, irq: 1.0 });
         let mut x = ExtraHealth {
             host_problems: vec![
                 ("BOND", "bond0".into(), "eth1 has no link (1 of 2 members up)".into()),
@@ -2796,7 +2797,7 @@ mod key_tests {
         let alerts = Alerts { mem_pct: 0.0, swap_pct: 0.0, disk_pct: 0.0, load_per_core: 0.0, temp_c: 0.0, inode_pct: 0.0, psi_pct: 0.0, ..Alerts::default() };
         let badges = compute_alerts(&s, &alerts, 0, 0, &x);
         let texts: Vec<&str> = badges.iter().map(|b| b.0.as_str()).collect();
-        for want in ["BOND bond0", "RAID md1", "READONLY /", "NFS /mnt/data", "NFS /mnt/logs", "SOFTNET DROPS 12/s"] {
+        for want in ["IOWAIT 42%", "STEAL 18%", "BOND bond0", "RAID md1", "READONLY /", "NFS /mnt/data", "NFS /mnt/logs", "SOFTNET DROPS 12/s"] {
             assert_eq!(texts.iter().filter(|t| **t == want).count(), 1, "{want} in {texts:?}");
         }
         let color = |t: &str| badges.iter().find(|b| b.0 == t).unwrap().1;

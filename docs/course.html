@@ -214,7 +214,7 @@ lesson({ id: 'welcome', group: 'Start', title: 'Welcome & how vigil works', min:
   '<div class="note warn"><b>Common trap:</b> <code>sudo vigil</code> says "command not found" when vigil lives in <code>~/.cargo/bin</code>, because sudo does not search there. Use the install script, or run <code>sudo "$(which vigil)"</code>.</div>' +
   '<h2>Anatomy of the screen</h2>' + term('anatomy') +
   '<div class="callout"><div><b>Header</b>Host, OS, uptime, load (coloured per core), process count, live or paused, refresh interval, and whether you are root.</div>' +
-  '<div><b>Tab row</b>Thirteen views with their key. Right below it, a fixed row of <b>health badges</b>, or <span class="mono">✓ healthy</span> when nothing is wrong.</div>' +
+  '<div><b>Tab row</b>Fourteen views with their key. Right below it, a fixed row of <b>health badges</b>, or <span class="mono">✓ healthy</span> when nothing is wrong.</div>' +
   '<div><b>Middle</b>The view you picked. Tables, graphs and detail panes.</div>' +
   '<div><b>Footer</b>The keys that work in this view right now, or a status message after an action.</div></div>' +
   tryit(['Run <code>vigil --version</code> and check it says 0.5.0 or newer.', 'Start <code>sudo vigil</code> and find the root badge in the header.', 'Read the footer: which keys does the Overview offer?']),

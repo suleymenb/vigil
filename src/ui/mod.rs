@@ -647,6 +647,8 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1500));
         app.tick();
         app.proc_tree = true;
+        // Where the CPU time went (only measured on Linux): drawn on the Overview.
+        app.sampler.cpu_split = Some(crate::collect::system::CpuSplit { user: 22.0, system: 9.0, iowait: 41.0, steal: 12.0, irq: 1.0 });
         // What breaks silently, with something wrong in every category
         // (the bond borrows the name of a real interface so the Network view shows it).
         {
