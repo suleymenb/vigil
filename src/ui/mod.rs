@@ -623,6 +623,44 @@ mod tests {
         assert!(!app.show_help && !app.quit);
     }
 
+    /// The two tools added in 1.0 start from their keys in the Troubleshoot view.
+    #[test]
+    fn tunnels_and_flows_start_from_the_keyboard() {
+        use crate::tools::Kind;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let sockets = Arc::new(Mutex::new(SocketStore::default()));
+        let files = Arc::new(Mutex::new(FilesStore::default()));
+        let mut app = App::new(Sampler::new(), sockets, files, Duration::from_secs(1), Tab::Overview, Default::default(), crate::app::NetHandles::idle());
+        let mut press = |app: &mut App, code: KeyCode| app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+        let finished = |app: &App, kind: Kind| {
+            for _ in 0..100 {
+                if app.net.tools.lock().map(|t| t.kind == Some(kind) && !t.running && !t.lines.is_empty()).unwrap_or(false) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            false
+        };
+        press(&mut app, KeyCode::Char('W'));
+        assert_eq!(app.tab, Tab::Troubleshoot);
+        press(&mut app, KeyCode::Char('v'));
+        assert!(finished(&app, Kind::Tunnels), "v runs the tunnel check");
+        // f asks for a filter first; Enter runs it.
+        press(&mut app, KeyCode::Char('f'));
+        assert_eq!((app.mode, app.tool_kind), (crate::app::Mode::ToolInput, Kind::Flows));
+        for c in "nat".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        press(&mut app, KeyCode::Enter);
+        assert!(finished(&app, Kind::Flows), "f runs the flow report");
+        assert_eq!(app.net.tools.lock().unwrap().arg, "nat");
+        // The output draws at any size.
+        for (w, h) in [(160u16, 40u16), (60, 12)] {
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(|f| super::draw(f, &mut app)).unwrap();
+        }
+    }
+
     #[test]
     fn renders_all_views_at_various_sizes() {
         let sockets = Arc::new(Mutex::new(SocketStore::default()));

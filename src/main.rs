@@ -180,7 +180,7 @@ enum Command {
         #[arg(long)]
         udp: bool,
     },
-    /// Poll a switch/router/firewall: ports, errors, CRC, discards, flaps, LLDP, CPU
+    /// Poll a switch/router/firewall: ports, errors, CRC, flaps, LLDP, BGP and OSPF sessions, optical power, power supplies and fans
     Snmp {
         host: String,
         /// v2c community (default: [snmp] community, VIGIL_SNMP_COMMUNITY, "public")
