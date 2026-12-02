@@ -851,7 +851,8 @@ mod tests {
         std::fs::write(dir.join("notes~"), "x").unwrap();
         let (mut found, mut budget) = (Vec::new(), 100);
         scan_modified(&dir, now_secs() - 60, &mut found, &mut budget, 0);
-        let names: Vec<&str> = found.iter().map(|f| f.1.rsplit('/').next().unwrap()).collect();
+        // (Windows separates with a backslash.)
+        let names: Vec<&str> = found.iter().filter_map(|f| Path::new(&f.1).file_name()?.to_str()).collect();
         assert!(names.contains(&"app.conf") && names.contains(&"sub") && !names.contains(&"notes~"), "{names:?}");
         let (mut old, mut budget) = (Vec::new(), 100);
         scan_modified(&dir, now_secs() + 3600, &mut old, &mut budget, 0);
