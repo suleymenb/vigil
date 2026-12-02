@@ -85,14 +85,17 @@ jobs:
         shell: bash
         run: |
           sudo apt-get install -y wireguard-tools conntrack >/dev/null
-          wg genkey > "$RUNNER_TEMP/wg.key"
+          # (the key lives where wg's AppArmor profile lets it read)
+          sudo mkdir -p /etc/wireguard
+          wg genkey | sudo tee /etc/wireguard/vigil-test.key >/dev/null
+          sudo chmod 600 /etc/wireguard/vigil-test.key
           sudo ip link add vigilwg type wireguard
-          sudo wg set vigilwg listen-port 51899 private-key "$RUNNER_TEMP/wg.key" peer "$(wg genkey | wg pubkey)" allowed-ips 10.99.0.2/32 endpoint 127.0.0.1:51898
+          sudo wg set vigilwg listen-port 51899 private-key /etc/wireguard/vigil-test.key peer "$(wg genkey | wg pubkey)" allowed-ips 10.99.0.2/32 endpoint 127.0.0.1:51898
           sudo ip link set vigilwg up
           sudo ./target/debug/vigil tunnels | tee "$RUNNER_TEMP/tunnels.txt" || true
           grep -q 'WireGuard vigilwg  (UDP 51899, 1 peers)' "$RUNNER_TEMP/tunnels.txt"
           grep -q 'never completed a handshake' "$RUNNER_TEMP/tunnels.txt"
-          if grep -qF "$(cat "$RUNNER_TEMP/wg.key")" "$RUNNER_TEMP/tunnels.txt"; then echo "the private key leaked"; exit 1; fi
+          if grep -qF "$(sudo cat /etc/wireguard/vigil-test.key)" "$RUNNER_TEMP/tunnels.txt"; then echo "the private key leaked"; exit 1; fi
           sudo ip link del vigilwg
           sudo modprobe nf_conntrack || true
           sudo sysctl -w net.netfilter.nf_conntrack_acct=1 || true
