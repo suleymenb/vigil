@@ -631,7 +631,7 @@ mod tests {
         let sockets = Arc::new(Mutex::new(SocketStore::default()));
         let files = Arc::new(Mutex::new(FilesStore::default()));
         let mut app = App::new(Sampler::new(), sockets, files, Duration::from_secs(1), Tab::Overview, Default::default(), crate::app::NetHandles::idle());
-        let mut press = |app: &mut App, code: KeyCode| app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+        let press = |app: &mut App, code: KeyCode| app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
         let finished = |app: &App, kind: Kind| {
             for _ in 0..100 {
                 if app.net.tools.lock().map(|t| t.kind == Some(kind) && !t.running && !t.lines.is_empty()).unwrap_or(false) {
