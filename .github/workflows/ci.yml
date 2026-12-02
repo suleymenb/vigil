@@ -47,6 +47,23 @@ jobs:
           Stop-Job $job -ErrorAction SilentlyContinue
           $f = Get-Item "$env:RUNNER_TEMP\t.pcapng"
           if ($f.Length -lt 1000) { Write-Error "capture is empty ($($f.Length) bytes)"; exit 1 }
+      # vigil fleet against a real sshd: this machine asked over SSH, twice.
+      - name: Fleet over SSH (localhost)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get install -y openssh-server >/dev/null
+          sudo systemctl start ssh || sudo service ssh start
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_fleet
+          cat ~/.ssh/id_fleet.pub >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys
+          printf 'Host localhost 127.0.0.1\n  IdentityFile ~/.ssh/id_fleet\n  StrictHostKeyChecking accept-new\n' >> ~/.ssh/config
+          sudo install -m 755 target/debug/vigil /usr/local/bin/vigil
+          ./target/debug/vigil fleet --once localhost 127.0.0.1 no-such-host.invalid | tee "$RUNNER_TEMP/fleet.txt" || true
+          grep -Eq '^localhost +(healthy|warning|critical)' "$RUNNER_TEMP/fleet.txt"
+          grep -Eq '^127.0.0.1 +(healthy|warning|critical)' "$RUNNER_TEMP/fleet.txt"
+          grep -Eq '^no-such-host.invalid +unreachable' "$RUNNER_TEMP/fleet.txt"
+          ./target/debug/vigil fleet --json localhost | python3 -c "import json,sys; r=json.load(sys.stdin)[0]; assert r['hostname'] and r['version'] and r['state'] in ('healthy','warning','critical'), r; print('fleet json ok:', r['hostname'], r['state'], r['badges'])"
       # SNMP interop with a real net-snmp agent (Linux: 5.9 with SHA-256; macOS: 5.6).
       - name: SNMP interop (net-snmp)
         if: runner.os != 'Windows'

@@ -30,6 +30,7 @@ pub struct Config {
     pub network: Network,
     pub troubleshoot: Troubleshoot,
     pub snmp: Snmp,
+    pub fleet: Fleet,
     /// Remap keys in normal mode: `"F5" = "R"`, `"ctrl-k" = "K"`, `"Q" = "q"`.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub keys: std::collections::BTreeMap<String, String>,
@@ -134,6 +135,28 @@ impl Snmp {
             });
         }
         Ok(Auth::V2c { community: community.map(String::from).or_else(|| env("VIGIL_SNMP_COMMUNITY")).unwrap_or_else(|| self.community.clone()) })
+    }
+}
+
+/// `vigil fleet`: the servers to ask over SSH, and how.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Fleet {
+    /// Anything `ssh` accepts: "web1", "deploy@10.0.0.5", "db1:2222", names from ~/.ssh/config.
+    pub hosts: Vec<String>,
+    /// Seconds between rounds in the live table.
+    pub interval_s: u64,
+    /// Run vigil with `sudo -n` on the far side (sees every user's sockets and files).
+    pub sudo: bool,
+    /// How vigil is called there.
+    pub remote_command: String,
+    /// Extra options for ssh, e.g. ["-J", "bastion"].
+    pub ssh_options: Vec<String>,
+}
+
+impl Default for Fleet {
+    fn default() -> Self {
+        Self { hosts: Vec::new(), interval_s: 30, sudo: false, remote_command: "vigil".into(), ssh_options: Vec::new() }
     }
 }
 
@@ -248,6 +271,7 @@ impl Default for Config {
             network: Network::default(),
             troubleshoot: Troubleshoot::default(),
             snmp: Snmp::default(),
+            fleet: Fleet::default(),
             keys: Default::default(),
             custom_themes: Vec::new(),
             raw: None,

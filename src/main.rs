@@ -5,6 +5,7 @@ mod app;
 mod collect;
 mod config;
 mod explain;
+mod fleet;
 mod platform;
 mod report;
 mod theme;
@@ -230,6 +231,32 @@ enum Command {
     },
     /// Wi-Fi link: signal, noise, SNR, channel, band, rate
     Wifi,
+    /// One table with the health of many servers, over SSH (no agent): vigil fleet web1 db1 deploy@10.0.0.5
+    Fleet {
+        /// Hosts as ssh takes them: name, user@host, host:port. Without any: [fleet] hosts in the config
+        hosts: Vec<String>,
+        /// Read hosts from a file (one per line, # comments)
+        #[arg(short, long, value_name = "FILE")]
+        file: Option<std::path::PathBuf>,
+        /// Ask once, print the table and exit (exit code 0 healthy, 1 warnings, 2 critical or unreachable)
+        #[arg(long)]
+        once: bool,
+        /// Ask once and print the answers as JSON
+        #[arg(long)]
+        json: bool,
+        /// Seconds between rounds in the live table [config: fleet.interval_s, default 30]
+        #[arg(short, long)]
+        interval: Option<u64>,
+        /// Run vigil with `sudo -n` on the hosts (sees every user's sockets and files)
+        #[arg(long)]
+        sudo: bool,
+        /// How vigil is called on the hosts [config: fleet.remote_command, default vigil]
+        #[arg(long, value_name = "COMMAND")]
+        remote: Option<String>,
+        /// An extra option for ssh; repeat for more: -o -J -o bastion
+        #[arg(short = 'o', long = "ssh-option", value_name = "OPTION", allow_hyphen_values = true)]
+        ssh_option: Vec<String>,
+    },
     /// Print a shell completion script: vigil completions bash > /etc/bash_completion.d/vigil
     Completions {
         #[arg(value_enum)]
@@ -289,6 +316,45 @@ fn main() -> Result<()> {
         }
         _ => {}
     }
+    if let Some(Command::Fleet { hosts, file, once, json, interval, sudo, remote, ssh_option }) = &args.command {
+        use std::io::IsTerminal;
+        let (cfg, warn) = config::load(args.config.as_ref());
+        if let Some(w) = warn {
+            eprintln!("vigil: {w}");
+        }
+        let mut list = hosts.clone();
+        if let Some(f) = file {
+            match std::fs::read_to_string(f) {
+                Ok(t) => list.extend(fleet::parse_hosts(&t)),
+                Err(e) => {
+                    eprintln!("vigil fleet: {}: {e}", f.display());
+                    std::process::exit(2);
+                }
+            }
+        }
+        if list.is_empty() {
+            list = cfg.fleet.hosts.clone();
+        }
+        if list.is_empty() {
+            eprintln!("vigil fleet: no hosts. Name them (vigil fleet web1 db1), pass -f hosts.txt, or list them in the config:\n\n[fleet]\nhosts = [\"web1\", \"deploy@10.0.0.5\"]");
+            std::process::exit(2);
+        }
+        let settings = fleet::Settings {
+            ssh_options: cfg.fleet.ssh_options.iter().chain(ssh_option).cloned().collect(),
+            remote: remote.clone().unwrap_or_else(|| cfg.fleet.remote_command.clone()),
+            sudo: *sudo || cfg.fleet.sudo,
+            ..fleet::Settings::default()
+        };
+        if *once || *json || !stdout().is_terminal() {
+            std::process::exit(fleet::run_once(&settings, &list, *json));
+        }
+        theme::install_custom(&cfg.custom_themes);
+        apply_glyphs(args.glyphs.as_deref(), &cfg.glyphs);
+        let theme_name = args.theme.clone().unwrap_or_else(|| cfg.theme.clone());
+        theme::set(theme::by_name(&theme_name).unwrap_or_else(theme::auto_default));
+        fleet::run(&settings, &list, Duration::from_secs(interval.unwrap_or(cfg.fleet.interval_s).clamp(5, 3600)), cfg.background)?;
+        return Ok(());
+    }
     if let Some(cmd) = &args.command {
         let (cfg, warn) = config::load(args.config.as_ref());
         if let Some(w) = warn {
@@ -299,7 +365,7 @@ fn main() -> Result<()> {
         }
         let settings = tools::Settings::from(&cfg.troubleshoot);
         let code = match cmd {
-            Command::Report { .. } | Command::Completions { .. } | Command::Man => unreachable!(),
+            Command::Report { .. } | Command::Fleet { .. } | Command::Completions { .. } | Command::Man => unreachable!(),
             Command::Doctor { json } => tools::cli::doctor(&settings, *json),
             Command::Calc { input } => tools::cli::calc(&input.join(" ")),
             Command::Dns { query } => tools::cli::dns(&query.join(" "), &settings),
