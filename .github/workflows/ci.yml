@@ -63,7 +63,8 @@ jobs:
           grep -Eq '^localhost +(healthy|warning|critical)' "$RUNNER_TEMP/fleet.txt"
           grep -Eq '^127.0.0.1 +(healthy|warning|critical)' "$RUNNER_TEMP/fleet.txt"
           grep -Eq '^no-such-host.invalid +unreachable' "$RUNNER_TEMP/fleet.txt"
-          ./target/debug/vigil fleet --json localhost | python3 -c "import json,sys; r=json.load(sys.stdin)[0]; assert r['hostname'] and r['version'] and r['state'] in ('healthy','warning','critical'), r; print('fleet json ok:', r['hostname'], r['state'], r['badges'])"
+          # (the exit code says whether the host has warnings; here only the answer matters)
+          ( ./target/debug/vigil fleet --json localhost || true ) | python3 -c "import json,sys; r=json.load(sys.stdin)[0]; assert r['hostname'] and r['version'] and r['state'] in ('healthy','warning','critical'), r; print('fleet json ok:', r['hostname'], r['state'], r['badges'])"
       # The tunnel and flow tools against the real kernel: a WireGuard
       # interface whose peer never answers, and the connection tracking table.
       - name: Tunnels and flows (WireGuard, conntrack)

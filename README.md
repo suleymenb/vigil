@@ -4,8 +4,9 @@
 
 **The terminal monitor for people who run servers and debug networks.**
 
-Processes, containers, services, users, sockets, open files, routes, latency and firewall counters on one screen,<br>
-plus a layer-by-layer network doctor. One binary. `lsof` built in. Linux, macOS and Windows.
+Processes, containers, services, sockets, open files, routes, latency and firewall counters on one screen,<br>
+a timeline of what changed, a layer-by-layer network doctor, and one table for all your servers.<br>
+One binary. `lsof` built in. Made for Linux servers; runs on macOS and Windows too.
 
 [![CI](https://github.com/suleymenb/vigil/actions/workflows/ci.yml/badge.svg)](https://github.com/suleymenb/vigil/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/suleymenb/vigil?color=7aa2f7)](https://github.com/suleymenb/vigil/releases/latest)
@@ -14,7 +15,7 @@ plus a layer-by-layer network doctor. One binary. `lsof` built in. Linux, macOS 
 
 <img src="docs/img/overview.svg" alt="vigil showing CPU, memory, network, top processes, listening ports and TCP states" width="100%">
 
-[Install](#install) · [Cookbook](#cookbook) · [Views](#views) · [Troubleshoot](#troubleshoot) · [Keys](#keys) · [Reports](#reports) · [Config](#configuration) · [Platforms](#platform-support) · [FAQ](#faq) · [Handbook](docs/handbook.html) · [Course](docs/course.html)
+[Install](#install) · [Cookbook](#cookbook) · [Views](#views) · [Timeline](#timeline) · [Troubleshoot](#troubleshoot) · [Fleet](#fleet) · [Keys](#keys) · [Reports](#reports) · [Config](#configuration) · [Platforms](#platform-support) · [FAQ](#faq) · [Handbook](docs/handbook.html) · [Course](docs/course.html)
 
 </div>
 
@@ -23,13 +24,16 @@ plus a layer-by-layer network doctor. One binary. `lsof` built in. Linux, macOS 
 ## Why vigil
 
 - **Troubleshoot layer by layer.** `vigil doctor` (or `W`, `d`) walks the OSI layers bottom-up: link and NIC errors, ARP, IP, gateway, internet, path MTU, TCP, clock, TLS, DNS per resolver, HTTP. It names the lowest broken layer and the next command to run, with the Junos and Cisco equivalent.
+- **Answers "what changed?"** The Timeline (`A`) puts package upgrades, service restarts and failures, edited files under `/etc`, logins, sudo commands, kernel events and reboots in one list, from what the system already records. No daemon, no history to maintain.
+- **Is it this server, or all of them?** `vigil fleet web1 db1 app1` shows the health of every server in one table over plain SSH, with no agent; `Enter` opens vigil on the one that needs you.
+- **Catches what breaks silently.** A bond running on one leg, a degraded RAID array, a filesystem the kernel remounted read-only, a disk wearing out, an NFS server that stopped answering, CPU time lost to iowait or stolen by the hypervisor: each is a badge with an explanation.
 - **Explains what you see.** Press `h` in any view: what `CLOSE_WAIT`, a `STALE` neighbour, a `D` process, an `OOM` event, a `DROP` rule, a health badge, a BGP neighbour going Idle or a filtered port means, and what to do about it.
-- **Both ends of the cable.** `vigil snmp` shows a switch's ports, CRC errors, flaps and LLDP neighbours; `vigil syslog` receives its logs live; `vigil reach`, `trace --tcp`, `dhcp` and `wifi` answer the classic tickets ("is the firewall blocking it?", "is there a rogue DHCP server?", "is it the Wi-Fi?").
+- **Both ends of the cable.** `vigil snmp` shows a switch's ports, CRC errors, flaps, LLDP neighbours, **BGP and OSPF sessions, optical light levels** and failed power supplies; `vigil tunnels` tells you why a VPN that is up passes nothing; `vigil flows` shows who talks through a router or NAT gateway; `vigil syslog` receives its logs live; `vigil reach`, `trace --tcp`, `dhcp` and `wifi` answer the classic tickets ("is the firewall blocking it?", "is there a rogue DHCP server?", "is it the Wi-Fi?").
 - **Built for incidents.** Health badges in the header tell you what's wrong before you start looking: memory, disk, inodes, file descriptors, ephemeral ports, disk latency, OOM kills, failed services, container throttling, retransmits, listen-queue drops, conntrack, packet loss, expiring certificates.
 - **lsof built in.** Who uses this port, who holds this file, which deleted file is filling the disk: one keystroke or one flag.
 - **Network internals without five other tools.** RTT, retransmits and bandwidth per connection (`ss -ti`), kernel counters (`nstat`), routes and neighbours (`ip`), latency and path probes (`ping`, `mtr`), HTTP and TLS checks (`curl`), firewall hits (`nft`) and one-key packet capture (`tcpdump`).
 - **Containers and services without their daemons.** CPU, throttling, memory and OOM kills per container straight from cgroup v2; systemd units, restart loops, the journal and kernel events (`dmesg`) side by side.
-- **Light.** About 2.5 % of one core and 16 MB of RAM at a 1 s refresh. Nothing is drawn when nothing changes.
+- **Light.** About 1 % of one core and 8 MB of RAM on a busy Linux server at a 1 s refresh. Nothing is drawn when nothing changes.
 - **One process, everything about it.** `Enter` opens the inspector: command, working directory, parents, unit, container, CPU/memory/fd history, sockets, open files, journal and environment (secrets hidden).
 - **Readable reports.** `vigil report` writes a Markdown or JSON snapshot with findings and recommended actions; `--diff` shows what changed since an earlier report.
 
@@ -127,6 +131,8 @@ Every common question, as one command.
 | I want to… | Run |
 |---|---|
 | See everything at a glance | `sudo vigil` |
+| Find out what changed before it broke | `sudo vigil -t timeline` (or press `A`) |
+| Check all my servers at once | `vigil fleet web1 web2 db1` · from cron: `vigil fleet --once -f hosts.txt` |
 | Find out where the network breaks (L1 → L7) | `vigil doctor` |
 | Understand what a state, event or counter means | select it and press `h` |
 | Find anything: a process, port, IP, MAC, service | press `F` and type |
@@ -136,6 +142,12 @@ Every common question, as one command.
 | Is the firewall letting it through? | `vigil reach 10.0.0.5 22,443,3389` |
 | Where does TCP 443 stop on the way? | `sudo vigil trace app.example.com --tcp 443` |
 | See a switch's ports, CRC errors, flaps and LLDP neighbours | `vigil snmp sw1` |
+| Is BGP / OSPF up on the router, and how much light does the optic get? | `vigil snmp rtr1`: the **Routing** and **Optics** sections |
+| The VPN is up but nothing gets through | `sudo vigil tunnels` |
+| Who is using the line on this router / NAT gateway? | `sudo vigil flows` |
+| What does NAT do to this client's traffic? | `sudo vigil flows 10.0.0.5` · `sudo vigil flows nat` |
+| Is it the disks, or the hypervisor? | Overview: **iowait** and **steal** next to the CPU total |
+| Is the bond, the RAID array or the NFS mount healthy? | Network view (bonds) · Storage view (RAID, SMART, NFS) · or just the badges |
 | Watch a router's logs live while you change it | `sudo vigil syslog` (Junos: `set system syslog host <ip> any any`) |
 | Is there a rogue DHCP server? | `sudo vigil dhcp` |
 | Is it the Wi-Fi? | `vigil wifi` |
@@ -181,27 +193,43 @@ Every common question, as one command.
 
 ## Views
 
-Switch with `1`–`9`, `0`, `S`, `U`, `W`, `Tab`, `←` `→`, or click a tab.
+Switch with `1`–`9`, `0`, `S`, `U`, `A`, `W`, `Tab`, `←` `→`, or click a tab.
 
 | Key | View | What you see |
 |:---:|---|---|
-| `1` | **Overview** | CPU graph and per-core meters, memory, rx/tx graphs, top processes, listening ports, TCP states, disks |
+| `1` | **Overview** | CPU graph and per-core meters, **user / system / iowait / steal**, memory, rx/tx graphs, top processes, listening ports, TCP states, disks |
 | `2` | **Procs** | Sortable process table with CPU, memory, disk I/O, sockets, **bandwidth** and **open fds per process**; tree view; signals |
-| `3` | **Network** | Interfaces with link speed, duplex, MTU, utilisation, drops and errors; TCP/UDP health counters; top talkers and peers |
+| `3` | **Network** | Interfaces with link speed, duplex, MTU, utilisation, drops and errors; **bonds with the state of every member and LACP**; TCP/UDP health counters; top talkers and peers |
 | `4` | **Sockets** | Every connection with owner, state, **RTT, retransmits, queues and bandwidth**; container namespace; service names |
 | `5` | **Files** | lsof queries by pid, port, path or raw arguments |
-| `6` | **Storage** | Filesystem usage **and inodes**, **disk latency per device** (iostat), disk I/O per process, sensors |
+| `6` | **Storage** | Filesystem usage **and inodes**, **disk latency per device** (iostat), **RAID, SMART, NFS latency per mount, read-only filesystems**, disk I/O per process, sensors |
 | `7` | **Routes** | Routing table, neighbours (failed first), default gateways, DNS servers |
 | `8` | **Probes** | ICMP, TCP, DNS and **HTTPS** probes with jitter, loss, **MOS call quality**, status code, **certificate expiry**, and an **mtr-style path trace** (TCP for TCP probes) |
 | `9` | **Firewall** | nftables, iptables or pf rules with packets, bytes and live packets per second |
 | `0` | **Containers** | Docker, containerd/Kubernetes, CRI-O, Podman: CPU, **throttling**, memory vs limit, **OOM kills**, I/O, network |
 | `U` | **Users** | Logged-in sessions (who, from where, idle, running what), failed SSH logins in the last hour by source and the usernames tried, accepted logins |
 | `S` | **System** | systemd / launchd / Windows services (failed and restarting first), the **journal** of the selected unit, and **kernel events** (Windows: the System event log): OOM kills, link flaps, NIC resets, segfaults, I/O errors, unexpected reboots |
-| `W` | **Troubleshoot** | Twelve tools (doctor, subnet calc, MTU, DNS, reach, trace, SNMP, syslog, DHCP, Wi-Fi, perf, capture) next to a **link layer** panel: NIC error counters (CRC, frame, missed, flaps), **Wi-Fi** signal and roaming, **LLDP** neighbours (switch, port, VLAN) and an **ARP watch** that flags MAC changes |
+| `A` | **Timeline** | What changed: packages, services, configuration files, logins and sudo, kernel events, boots, newest first |
+| `W` | **Troubleshoot** | Fourteen tools (doctor, subnet calc, MTU, DNS, reach, trace, SNMP, syslog, DHCP, Wi-Fi, tunnels, flows, perf, capture) next to a **link layer** panel: NIC error counters (CRC, frame, missed, flaps), **Wi-Fi** signal and roaming, **LLDP** neighbours (switch, port, VLAN) and an **ARP watch** that flags MAC changes |
 
 Press `Enter` on any process (or `i` on a socket) for the **inspector**: identity, parent chain, children, systemd unit, container, cgroup, two-minute graphs of CPU, memory and open fds with a trend (`+38 % in 2 min` flags a leak), its sockets with RTT, open files, the unit's journal, and its environment with keys like `*_TOKEN` and `*_PASSWORD` hidden.
 
 <img src="docs/img/probes.svg" alt="Probes view: gateway, DNS and database under a millisecond, 12 percent loss to 1.1.1.1" width="100%">
+
+## Timeline
+
+Most incidents start with a change. Press `A` for one list of everything the system itself recorded, newest first:
+
+| Kind | What | From |
+|---|---|---|
+| `package` | Installed, upgraded and removed software, one line per run, with the command and user | dpkg + apt history, dnf / yum, zypper, pacman; macOS install history and Homebrew |
+| `service` | Services that started, stopped, failed, or were restarted by systemd after the boot settled | systemd's own timestamps |
+| `config` | Files changed under `/etc`, crontabs and `authorized_keys`; the ones that decide access, DNS, the firewall or boot are marked | file modification times (files written by a package upgrade are left out) |
+| `sudo` / `login` | Who ran what as root, SSH logins and `su`; repeats from automation are counted | the journal, or `auth.log` / `secure` |
+| `kernel` | OOM kills, link flaps, disk and filesystem errors, hung tasks | the kernel log |
+| `boot` | When the system started, and earlier boots | the clock and the journal |
+
+`s` shows one kind at a time, `w` switches between the last 1, 7 and 30 days, `/` filters (a package, a user, a path), `h` explains the kind. The same list is in `vigil report` as "Recent changes". vigil keeps nothing itself: the list reaches back as far as the system's own logs do, and logins and sudo need root or membership of `adm` / `systemd-journal`.
 
 ## Troubleshoot
 
@@ -217,10 +245,12 @@ Press `W` (or run the same tools from the shell). Nothing is contacted until you
 | `t` | `vigil capture` | Packet capture to a `.pcap` that Wireshark opens directly: any interface, BPF filter, a time or packet limit (`en0 30s port 443`, `500p host 10.0.0.5`). `C` in the Network view captures the selected interface |
 | `r` | `vigil reach HOST PORTS` | Is a TCP port **open**, **refused** (RST: nothing listens or a firewall rejects) or **filtered** (silence: a firewall drops it)? `22,443,3389` · `8000-8010` · `ssh,https,rdp` |
 | `e` | `vigil trace HOST [--tcp PORT \| --udp]` | The path hop by hop with loss and latency (mtr / traceroute / tracert); TCP or UDP get through firewalls that drop ICMP. Probes made as `tcp:host:port` trace with TCP automatically |
-| `s` | `vigil snmp DEVICE` | A switch, router or firewall from the outside: every port's state, speed, traffic, utilisation, errors, **CRC/FCS**, discards, last change (flaps), duplex, the **LLDP neighbours** and CPU (Juniper, Cisco, generic), with findings. SNMP v2c and v3 (MD5/SHA/SHA-256, AES) |
+| `s` | `vigil snmp DEVICE` | A switch, router or firewall from the outside: every port's state, speed, traffic, utilisation, errors, **CRC/FCS**, discards, last change (flaps), duplex, the **LLDP neighbours**, **BGP peers and OSPF neighbours** with the reason a session is not up, **optical receive / transmit power** per port, failed **power supplies, fans** and temperatures, and CPU (Juniper, Cisco, generic), with findings. SNMP v2c and v3 (MD5/SHA/SHA-256, AES) |
 | `l` | `vigil syslog` | A syslog receiver (UDP + TCP): point a device at this machine and watch **link flaps, OSPF/BGP/IS-IS neighbours, STP, err-disable, logins and commits** live, classified. Junos, Cisco, Arista, Aruba, Linux |
 | `o` | `vigil dhcp` | Broadcasts a DHCP discover (from a random MAC, your lease is untouched) and lists every server that offers an address: **finds rogue DHCP servers** |
 | `w` | `vigil wifi` | Wi-Fi signal (RSSI), noise, **SNR**, channel and band, PHY and rate, and roaming events in the link-layer panel |
+| `v` | `vigil tunnels` | **WireGuard** peers (last handshake, bytes each way) and **IPsec** security associations per direction with the kernel's error counters: says why a tunnel that is up passes nothing. Keys are never shown |
+| `f` | `vigil flows [FILTER]` | The connection-tracking table of a router, firewall, NAT gateway or container host: **top talkers**, busiest flows right now, every **NAT translation**, destinations that never answer. Filter by address, `:port` or `nat` (Linux, root) |
 | `x` | | stops a running capture or syslog receiver |
 
 ### The doctor
@@ -271,6 +301,29 @@ ssh web1 sudo vigil capture -w - port 443 | wireshark -k -i -   # a remote serve
 
 Linux and macOS use `tcpdump` (BPF filters: `port 443`, `host 10.0.0.5`, `tcp and not port 22`); Windows uses the built-in `pktmon` (Windows 10 2004+, administrator) and writes `.pcapng`, with `port`, `host` and `tcp`/`udp`/`icmp` filters. Without a limit the CLI captures until ctrl-c. macOS without sudo: install Wireshark's ChmodBPF.
 
+## Fleet
+
+```
+$ vigil fleet web1 web2 db1 deploy@10.0.0.5
+HOST              STATE         CPU   LOAD   MEM  DISK            UP  HEALTH
+db1               critical      88%   2.50   97%  /var 91%       10d  RAID md1 · MEM 97%
+web2              warning       41%   0.80   63%  / 55%           3d  NEEDS RESTART 4
+deploy@10.0.0.5   unreachable     -      -     -  -                -  Permission denied (publickey).
+web1              healthy       12%   0.20   40%  / 38%          21d  no thresholds crossed
+```
+
+One table for all your servers, trouble first. There is no agent: for each host vigil runs `ssh HOST vigil report --format json`, so the only requirement is vigil on the far side and an SSH login that works without a prompt. Keys, jump hosts and host names come from your `~/.ssh/config`; nothing is ever typed for you, and a host that would ask for a password is reported with SSH's own words.
+
+In a terminal it is a live table (asked again every 30 s): `Enter` opens vigil on the selected host, `s` a shell there, `r` asks again. Below the table are the selected host's badges and its latest changes.
+
+| | |
+|---|---|
+| `vigil fleet -f hosts.txt` | hosts from a file, one per line (`#` comments) |
+| `[fleet] hosts = ["web1", "db1"]` | or from the config: then plain `vigil fleet` |
+| `--once` / `--json` | print and exit: `0` all healthy, `1` warnings, `2` critical or unreachable (for cron and scripts) |
+| `--sudo` | run vigil with `sudo -n` there, to see every user's sockets and files |
+| `-o -J -o bastion` | extra options for ssh; `host:2222` sets a port |
+
 ## Health badges
 
 A fixed row under the tabs shows a badge for every threshold that is crossed, on every view, most urgent first (`+N` when they don't fit). The tabs never move because of it. All thresholds live in the `[alerts]` section of the config; `0` turns a check off.
@@ -300,6 +353,13 @@ A fixed row under the tabs shows a badge for every threshold that is crossed, on
 | `SSH FAILS` | 100 / hour | Failed SSH logins in the last hour |
 | `<iface> ERR` | 1/s | NIC error counters rising (CRC, frame, missed): cable, optics or duplex |
 | `GATEWAY MAC CHANGED` | on | The default gateway's MAC changed: VRRP/HSRP failover, a replaced router, or ARP spoofing |
+| `IOWAIT` / `STEAL` | 30 % / 10 % | CPUs idle waiting for disk I/O / CPU time the hypervisor gave to other guests |
+| `BOND <name>` | on | A bond lost a member, a member is outside the LACP aggregator, or the switch doesn't speak LACP |
+| `RAID <array>` | on | An md array or ZFS pool is degraded |
+| `READONLY <mount>` | on | The kernel remounted a filesystem read-only after an error |
+| `SMART <disk>` | on | A disk reports it is failing or wearing out (needs `smartctl` and root) |
+| `NFS <mount>` | on | An NFS server is not answering, or requests time out and are retransmitted |
+| `SOFTNET DROPS` | 1/s | Packets dropped in a CPU's receive backlog before any socket saw them |
 
 ## Keys
 
@@ -320,7 +380,7 @@ A fixed row under the tabs shows a badge for every threshold that is crossed, on
 | `T` | theme picker |
 | `space` | pause |
 | `+` / `-` | refresh ±250 ms |
-| `0` `S` `U` `W` | containers / system / users / troubleshoot |
+| `0` `S` `U` `A` `W` | containers / system / users / timeline / troubleshoot |
 | `F` | find anything, `↵` jumps there |
 | `h` | explain the selected item |
 | `y` | copy selected value |
@@ -390,6 +450,7 @@ A fixed row under the tabs shows a badge for every threshold that is crossed, on
 | `r` `e` | reach, trace |
 | `s` `l` | SNMP device, syslog |
 | `o` `w` | DHCP servers, Wi-Fi |
+| `v` `f` | tunnels (WireGuard, IPsec), flows and NAT |
 | `x` | stop a running tool |
 | `y` | copy the output (or the selected line) |
 
@@ -398,6 +459,14 @@ A fixed row under the tabs shows a badge for every threshold that is crossed, on
 | Key | Action |
 |---|---|
 | `C` | capture this interface |
+
+**Timeline**
+
+| Key | Action |
+|---|---|
+| `s` | one kind at a time |
+| `w` | last 1 / 7 / 30 days |
+| `r` | read again now |
 
 </td></tr>
 </table>
@@ -556,6 +625,10 @@ needs_restart = true
 ssh_failures_per_hour = 100
 nic_errors_per_s = 1.0
 gateway_mac_change = true
+iowait_pct = 30.0           # CPU waiting for disk I/O (Linux)
+steal_pct = 10.0            # CPU time taken by the hypervisor (Linux VMs)
+softnet_drops_per_s = 1.0
+host_checks = true          # BOND, RAID, READONLY, SMART and NFS badges
 
 [snmp]                      # vigil snmp / s in Troubleshoot
 version = "2c"              # or "3"
@@ -564,6 +637,13 @@ port = 161
 user = ""                   # SNMPv3
 auth_protocol = "sha"       # md5, sha, sha256; passwords: auth_password / priv_password,
                             # or VIGIL_SNMP_AUTH / VIGIL_SNMP_PRIV (kept out of the file)
+
+[fleet]                     # vigil fleet
+hosts = []                  # ["web1", "deploy@10.0.0.5", "db1:2222"]: anything ssh accepts
+interval_s = 30
+sudo = false                # run vigil with sudo -n on the hosts
+remote_command = "vigil"
+ssh_options = []            # ["-J", "bastion"]
 
 [troubleshoot]              # only contacted when you run a tool
 internet_target = "1.1.1.1"
@@ -646,6 +726,13 @@ vigil detects the OS and the helper tools (`lsof`, `tcpdump`, `mtr`, `lldpctl`, 
 | Logged-in users | ✅ | ✅ | ✅ `quser` |
 | Failed / accepted SSH logins | ✅ journal | – | – |
 | Signals | all | all | terminate |
+| Timeline: packages, services, config, logins, sudo, boots | ✅ | packages, config, boots | boots |
+| CPU split (iowait, steal), bonds / LACP, RAID, NFS, read-only filesystems | ✅ | – | – |
+| SMART disk health | ✅ `smartctl`, root | ✅ `smartctl` | – |
+| Fleet over SSH | ✅ | ✅ | ✅ (OpenSSH client) |
+| Tunnels (WireGuard, IPsec) | ✅ root | WireGuard, root | – |
+| Flows and NAT (conntrack) | ✅ root | – | – |
+| SNMP: BGP, OSPF, optics, power, fans | ✅ | ✅ | ✅ |
 | Copy (OSC 52), CSV export, mouse, search, explain | ✅ | ✅ | ✅ |
 
 ## FAQ

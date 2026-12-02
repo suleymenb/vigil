@@ -269,7 +269,7 @@ footer { margin-top: 72px; color: var(--muted); font-size: 13px; }
 <main class="col">
   <div class="note">On <b>Linux</b>, vigil reads sockets straight from <code>/proc/net/tcp*</code> and <code>/proc/net/udp*</code>. That is much faster than <code>lsof -i</code> and also shows <code>TIME_WAIT</code>, which lsof misses because those sockets no longer have an owner. To use lsof anyway, start with <code>--lsof-sockets</code>. macOS always uses lsof.</div>
 
-  <h2 id="views">The six views</h2>
+  <h2 id="views">The views</h2>
 </main>
 <div class="wide">
   <div class="views">
@@ -284,6 +284,7 @@ footer { margin-top: 72px; color: var(--muted); font-size: 13px; }
     <div class="view"><span class="num">0 · Containers</span><h3>cgroup v2, no daemon needed</h3><p>CPU against its limit, <b>throttling</b>, memory against its limit, <b>OOM kills</b>, I/O and network per container. Docker, containerd/Kubernetes, CRI-O and Podman.</p><span class="keys">Linux, root for every container.</span></div>
     <div class="view"><span class="num">S · System</span><h3>Services, journal, kernel events</h3><p>systemd units with failed and restarting ones on top, the journal of the selected unit, and kernel events: OOM kills, link flaps, NIC resets, segfaults, I/O errors.</p><span class="keys"><kbd>e</kbd> switch pane · <kbd>↵</kbd> reload journal</span></div>
     <div class="view"><span class="num">U · Users</span><h3>Who is on this machine</h3><p>Logged-in sessions with source address, idle time and what they run; failed SSH logins in the last hour per source with the usernames tried; accepted logins.</p><span class="keys">Failed logins need the journal (Linux, root).</span></div>
+    <div class="view"><span class="num">A · Timeline</span><h3>What changed</h3><p>Package upgrades, service restarts and failures, edited files under <code>/etc</code>, logins and sudo commands, kernel events and boots in one list, newest first. Built from what the system already records: no daemon, no history of vigil's own. <kbd>s</kbd> shows one kind, <kbd>w</kbd> switches between 1, 7 and 30 days.</p></div>
     <div class="view"><span class="num">↵ · Inspector</span><h3>Everything about one process</h3><p>Command, working directory, parents and children, unit, container, cgroup; two-minute graphs of CPU, memory and open fds with a trend; sockets with RTT, open files, the unit's journal and the environment with secrets hidden.</p><span class="keys"><kbd>↵</kbd> on a process · <kbd>i</kbd> on a socket · <kbd>v</kbd> journal ⇄ env</span></div>
     <div class="view"><span class="num">6 · Storage</span><h3>Disks, I/O and temperatures</h3><p>Space <b>and inodes</b> per filesystem, latency and utilisation per disk device (iostat), which processes are reading or writing right now, and sensors.</p><span class="keys">Sensors refresh every 2 s on this view.</span></div>
   </div>
@@ -310,6 +311,14 @@ footer { margin-top: 72px; color: var(--muted); font-size: 13px; }
       <tr><td class="num">CLOSE_WAIT</td><td class="num">100</td><td>An application is not closing its sockets. Always an app bug.</td></tr>
       <tr><td class="num">TIME_WAIT</td><td class="num">20 000</td><td>Many short-lived connections; ephemeral ports can run out.</td></tr>
       <tr><td class="num">TEMP</td><td class="num">90 °C</td><td>Hottest sensor.</td></tr>
+      <tr><td class="num">IOWAIT</td><td class="num">30 %</td><td>Linux. The CPUs sit idle while disk requests are outstanding: the machine waits for storage, not for CPU.</td></tr>
+      <tr><td class="num">STEAL</td><td class="num">10 %</td><td>Linux VMs. CPU time the hypervisor gave to other guests. Nothing inside the VM shows why it is slow; this does.</td></tr>
+      <tr><td class="num">BOND</td><td class="num">on</td><td>A bond lost a member, a member is up but outside the LACP aggregator (the switch port is not in the LAG), or the switch does not speak LACP.</td></tr>
+      <tr><td class="num">RAID</td><td class="num">on</td><td>An md array or ZFS pool is degraded: one more failure can lose the data.</td></tr>
+      <tr><td class="num">READONLY</td><td class="num">on</td><td>The kernel remounted a filesystem read-only after an I/O or metadata error, although fstab mounts it read-write.</td></tr>
+      <tr><td class="num">SMART</td><td class="num">on</td><td>A disk says it is failing, or its reallocated / pending sectors or NVMe wear are rising. Needs <code>smartctl</code> and root.</td></tr>
+      <tr><td class="num">NFS</td><td class="num">on</td><td>An NFS server stopped answering, or requests time out and are sent again. The Storage view shows round-trip time per mount.</td></tr>
+      <tr><td class="num">SOFTNET DROPS</td><td class="num">1/s</td><td>Packets dropped in a CPU's receive backlog, before any firewall rule or socket saw them.</td></tr>
       <tr><td class="num">PSI</td><td class="num">20 %</td><td>Linux only. Share of the last 10 s in which tasks were stalled waiting for CPU, memory or I/O. This answers <i>why</i> a box is slow, which load average can't.</td></tr>
     </tbody>
   </table></div>
@@ -419,6 +428,33 @@ footer { margin-top: 72px; color: var(--muted); font-size: 13px; }
 </div>
 
 <main class="col">
+  <h2 id="timeline">What changed: the timeline</h2>
+  <p style="margin-top:12px">Most incidents start with a change, and the first question is always the same. Press <kbd>A</kbd>: vigil reads what the system itself wrote down and puts it in one list, newest first. It keeps nothing of its own, so the list reaches back as far as those logs do.</p>
+  <div class="tbl"><table>
+    <thead><tr><th>Kind</th><th>What you see</th><th>Source</th></tr></thead>
+    <tbody>
+      <tr><td class="num">package</td><td>Installed, upgraded and removed software, one line per run, with the command and the user. A new kernel says it needs a reboot.</td><td class="num">dpkg + apt history · dnf / yum · zypper · pacman · macOS install history, Homebrew</td></tr>
+      <tr><td class="num">service</td><td>Services that started, stopped or failed after the boot settled, and services systemd had to restart.</td><td class="num">systemctl show</td></tr>
+      <tr><td class="num">config</td><td>Files changed under <code>/etc</code>, crontabs and <code>authorized_keys</code>. Yellow marks access, name resolution, the firewall and what starts at boot. Files written by a package upgrade are left out.</td><td class="num">modification times</td></tr>
+      <tr><td class="num">sudo · login</td><td>Who ran what as another user, SSH logins and <code>su</code>. The same command repeated by automation is one line with a count.</td><td class="num">journal · auth.log / secure</td></tr>
+      <tr><td class="num">kernel</td><td>OOM kills, link flaps, disk and filesystem errors, hung tasks, placed between the changes that may have caused them.</td><td class="num">/dev/kmsg</td></tr>
+      <tr><td class="num">boot</td><td>When the system started, and earlier boots.</td><td class="num">uptime · journalctl --list-boots</td></tr>
+    </tbody>
+  </table></div>
+  <p><kbd>/</kbd> filters by a package, a user or a path; <kbd>h</kbd> explains the kind; <kbd>y</kbd> copies an event and <kbd>E</kbd> exports the list. <code>vigil report</code> carries the same list as "Recent changes". Logins and sudo need root or membership of <code>adm</code> / <code>systemd-journal</code>.</p>
+
+  <h2 id="fleet">Many servers: vigil fleet</h2>
+  <p style="margin-top:12px">Is it this server, or all of them? <code>vigil fleet web1 web2 db1</code> shows every host in one table, trouble first: state, health badges, CPU, load, memory, the fullest disk and uptime. There is no agent. For each host vigil runs <code>ssh HOST vigil report --format json</code> with your own SSH configuration, in batch mode: nothing is typed for you, and a host that would prompt is reported in SSH's own words.</p>
+  <div class="tbl"><table>
+    <thead><tr><th>Use</th><th>How</th></tr></thead>
+    <tbody>
+      <tr><td>Live table</td><td><code>vigil fleet HOST…</code> in a terminal. <kbd>↵</kbd> opens vigil on the selected host, <kbd>s</kbd> a shell there, <kbd>r</kbd> asks again. The pane below shows that host's badges and latest changes.</td></tr>
+      <tr><td>A fixed list</td><td><code>vigil fleet -f hosts.txt</code>, or <code>[fleet] hosts = ["web1", "db1"]</code> in the config and plain <code>vigil fleet</code>.</td></tr>
+      <tr><td>Cron and scripts</td><td><code>--once</code> prints the table, <code>--json</code> the answers. Exit code 0 means all healthy, 1 warnings, 2 critical or unreachable.</td></tr>
+      <tr><td>See everything on the hosts</td><td><code>--sudo</code> runs vigil with <code>sudo -n</code> there. <code>-o</code> passes options to ssh (<code>-o -J -o bastion</code>); <code>host:2222</code> sets a port.</td></tr>
+    </tbody>
+  </table></div>
+
   <h2 id="netops">Network engineering tools</h2>
   <p style="margin-top:12px">v0.3 reads the kernel directly for the things <code>ss</code>, <code>nstat</code>, <code>ip</code>, <code>ping</code> and <code>tcpdump</code> tell you, and keeps them on one screen.</p>
   <div class="tbl"><table>
@@ -433,6 +469,10 @@ footer { margin-top: 72px; color: var(--muted); font-size: 13px; }
       <tr><td>Probes</td><td>ICMP / TCP / DNS latency with jitter and loss</td><td class="num">ping socket · connect()</td></tr>
       <tr><td>Firewall</td><td>Rule counters with live packets per second</td><td class="num">nft -j · iptables-save · pfctl</td></tr>
       <tr><td>Troubleshoot</td><td>NIC error counters (CRC, frame, missed, flaps), LLDP neighbours, ARP watch for MAC changes</td><td class="num">/sys/class/net · lldpctl · ip neigh</td></tr>
+      <tr><td>Network</td><td>Bonds: every member's link and speed, the active member or LACP aggregator, and what is wrong ("eth1 has link but is outside the active aggregator")</td><td class="num">/proc/net/bonding</td></tr>
+      <tr><td><code>vigil tunnels</code> (<kbd>v</kbd>)</td><td>WireGuard peers with last handshake and bytes each way; IPsec SAs per direction and the kernel's IPsec error counters; a verdict for the tunnel that is up and passes nothing. Keys are never shown</td><td class="num">wg show · ip xfrm · /proc/net/xfrm_stat</td></tr>
+      <tr><td><code>vigil flows</code> (<kbd>f</kbd>)</td><td>On a router, firewall, NAT gateway or container host: busiest sources, destinations and flows, every source and destination translation, destinations that never answer</td><td class="num">conntrack</td></tr>
+      <tr><td><code>vigil snmp</code> (<kbd>s</kbd>)</td><td>Besides ports and LLDP: BGP peers and OSPF neighbours with the reason a session is not up, optical receive and transmit power per port, failed power supplies and fans, temperatures</td><td class="num">BGP4-MIB · OSPF-MIB · Juniper DOM · ENTITY-SENSOR</td></tr>
     </tbody>
   </table></div>
 
@@ -641,6 +681,7 @@ footer { margin-top: 72px; color: var(--muted); font-size: 13px; }
       <tr><td class="num">mouse</td><td class="num">true</td><td>Mouse wheel scrolling</td></tr>
       <tr><td class="num">[alerts]</td><td class="num">see above</td><td>Health badge thresholds</td></tr>
       <tr><td class="num">[troubleshoot]</td><td class="num">1.1.1.1, example.com</td><td>Targets for the doctor, DNS, MTU and perf tools</td></tr>
+      <tr><td class="num">[fleet]</td><td class="num">no hosts</td><td><code>hosts</code>, <code>interval_s</code>, <code>sudo</code>, <code>remote_command</code> and <code>ssh_options</code> for <code>vigil fleet</code></td></tr>
       <tr><td class="num">[keys]</td><td class="num">none</td><td>Remap keys: <code>"F5" = "R"</code>, <code>"ctrl-k" = "K"</code></td></tr>
       <tr><td class="num">[[custom_themes]]</td><td class="num">none</td><td>Your own palette: a name, a base theme, glyphs and colour overrides</td></tr>
       <tr><td class="num">[linux] [macos] [windows]</td><td class="num">none</td><td>Per-OS overrides of any key above</td></tr>
@@ -683,13 +724,9 @@ footer { margin-top: 72px; color: var(--muted); font-size: 13px; }
     </tbody>
   </table></div>
 
-  <h2 id="roadmap">Roadmap</h2>
-  <p style="margin-top:12px">What comes next. v0.7 shipped SNMP device polling (v2c/v3), a syslog receiver, port reachability, TCP/UDP traceroute, rogue DHCP detection, Wi-Fi details, MOS call quality on probes and explanations in every view. v0.6 shipped the layer-by-layer doctor, subnet calculator, DNS per resolver, path MTU and throughput tools, explain mode, global search, NIC errors, LLDP and ARP watch, Windows support, macOS counters and Docker containers, custom themes and keys, completions, a man page and .deb/.rpm packages. v0.5 shipped the process inspector with history graphs, needs-restart detection, users and SSH logins, copy/export/mouse and report diffs. v0.4 shipped containers, services and the journal, kernel events, fd/port/inode exhaustion, disk latency, HTTPS probes with certificate expiry and path tracing.</p>
-  <div class="road">
-    <div class="item"><span class="pri p2">Then</span><div><h3>UDP and QUIC bandwidth</h3><p>Per-flow byte counters for UDP need eBPF; TCP is covered by sock_diag today.</p></div></div>
-    <div class="item"><span class="pri p2">Then</span><div><h3>Flow records</h3><p>A NetFlow / sFlow / IPFIX collector: top talkers as the router sees them.</p></div></div>
-    <div class="item"><span class="pri p3">Later</span><div><h3>GPU</h3><p>Utilisation and memory per GPU and per process, for machines that have one.</p></div></div>
-  </div>
+  <h2 id="roadmap">Version 1.0</h2>
+  <p style="margin-top:12px">1.0 completes what vigil set out to answer in an incident: who is using the machine, is the path healthy, is the box underneath healthy, what changed, and is it this server or all of them. From here the configuration keys, the command line and the JSON report stay compatible: scripts and cron jobs written against 1.0 keep working.</p>
+  <p>Deliberately left to other tools: tracing with eBPF (bpftrace), a Kubernetes API client (k9s), searching logs (lnav, journalctl), backing up device configurations (Oxidized), and anything that needs a daemon or its own history (Prometheus, Netdata).</p>
 
   <h2 id="keys">Keyboard shortcuts</h2>
 </main>
@@ -705,7 +742,7 @@ footer { margin-top: 72px; color: var(--muted); font-size: 13px; }
       <dt><kbd>R</kbd></dt><dd>write a report</dd>
       <dt><kbd>N</kbd></dt><dd>reverse DNS on/off</dd>
       <dt><kbd>7</kbd> <kbd>8</kbd> <kbd>9</kbd></dt><dd>routes · probes · firewall</dd>
-      <dt><kbd>0</kbd> <kbd>S</kbd> <kbd>U</kbd> <kbd>W</kbd></dt><dd>containers · system · users · troubleshoot</dd>
+      <dt><kbd>0</kbd> <kbd>S</kbd> <kbd>U</kbd> <kbd>A</kbd> <kbd>W</kbd></dt><dd>containers · system · users · timeline · troubleshoot</dd>
       <dt><kbd>F</kbd></dt><dd>find anything, ↵ jumps there</dd>
       <dt><kbd>h</kbd></dt><dd>explain the selected item</dd>
       <dt><kbd>y</kbd></dt><dd>copy selected value</dd>
@@ -735,6 +772,18 @@ footer { margin-top: 72px; color: var(--muted); font-size: 13px; }
       <dt><kbd>t</kbd></dt><dd>trace the path (mtr)</dd>
       <dt><kbd>z</kbd></dt><dd>firewall: rules with hits only</dd>
       <dt><kbd>s</kbd></dt><dd>firewall: sort by packets/s</dd></dl></div>
+    <div><h3>Timeline</h3><dl>
+      <dt><kbd>s</kbd></dt><dd>one kind at a time</dd>
+      <dt><kbd>w</kbd></dt><dd>last 1 / 7 / 30 days</dd>
+      <dt><kbd>r</kbd></dt><dd>read the sources again</dd>
+      <dt><kbd>/</kbd></dt><dd>filter: a package, user or path</dd></dl></div>
+    <div><h3>Troubleshoot</h3><dl>
+      <dt><kbd>d</kbd> <kbd>c</kbd> <kbd>m</kbd> <kbd>n</kbd></dt><dd>doctor, calc, MTU, DNS</dd>
+      <dt><kbd>r</kbd> <kbd>e</kbd></dt><dd>reach, trace</dd>
+      <dt><kbd>s</kbd> <kbd>l</kbd></dt><dd>SNMP, syslog</dd>
+      <dt><kbd>o</kbd> <kbd>w</kbd></dt><dd>DHCP servers, Wi-Fi</dd>
+      <dt><kbd>v</kbd> <kbd>f</kbd></dt><dd>tunnels, flows and NAT</dd>
+      <dt><kbd>p</kbd> <kbd>t</kbd> <kbd>x</kbd></dt><dd>perf, capture, stop</dd></dl></div>
     <div><h3>Open Files</h3><dl>
       <dt><kbd>↵</kbd></dt><dd>who else has this file / port open</dd>
       <dt><kbd>p</kbd></dt><dd>all files of this pid</dd>
