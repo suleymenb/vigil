@@ -877,11 +877,25 @@ pub fn build(
         recent_changes: {
             use crate::collect::timeline::Level;
             let week_ago = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) - 7 * 86_400;
+            // Automation can run sudo hundreds of times a day: keep the latest
+            // few, so packages, services, configuration and boots stay in view.
+            let (mut sudo, mut logins) = (0, 0);
             inputs
                 .timeline
                 .iter()
                 // The kernel events have their own section.
                 .filter(|e| e.at >= week_ago && e.kind != "kernel")
+                .filter(|e| match e.kind {
+                    "sudo" => {
+                        sudo += 1;
+                        sudo <= 12
+                    }
+                    "login" => {
+                        logins += 1;
+                        logins <= 8
+                    }
+                    _ => true,
+                })
                 .take(60)
                 .map(|e| ChangeR {
                     when_utc: utc_timestamp(UNIX_EPOCH + Duration::from_secs(e.at.max(0) as u64)),
@@ -1058,9 +1072,9 @@ pub fn to_markdown(r: &Report) -> String {
     // ── What changed
     if !r.recent_changes.is_empty() {
         let _ = writeln!(o, "## Recent changes\n");
-        let _ = writeln!(o, "The last seven days, newest first: packages, services, configuration, logins and sudo, boots.\n");
+        let _ = writeln!(o, "The last seven days, newest first: packages, services, configuration, boots, and the latest logins and sudo commands.\n");
         let _ = writeln!(o, "| When | Kind | What |\n|---|---|---|");
-        for c in r.recent_changes.iter().take(30) {
+        for c in r.recent_changes.iter().take(40) {
             let mark = match c.level {
                 "bad" => "🔴 ",
                 "warn" => "🟠 ",
@@ -1068,8 +1082,8 @@ pub fn to_markdown(r: &Report) -> String {
             };
             let _ = writeln!(o, "| {} | {} | {mark}{} |", c.when_utc, c.kind, md(&crate::util::truncate(&c.what, 160)));
         }
-        if r.recent_changes.len() > 30 {
-            let _ = writeln!(o, "\n{} more in the JSON report and in the Timeline view (`A`).", r.recent_changes.len() - 30);
+        if r.recent_changes.len() > 40 {
+            let _ = writeln!(o, "\n{} more in the JSON report; everything is in the Timeline view (`A`).", r.recent_changes.len() - 40);
         }
         o.push('\n');
     }
