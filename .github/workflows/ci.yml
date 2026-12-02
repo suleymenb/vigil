@@ -64,6 +64,28 @@ jobs:
           grep -Eq '^127.0.0.1 +(healthy|warning|critical)' "$RUNNER_TEMP/fleet.txt"
           grep -Eq '^no-such-host.invalid +unreachable' "$RUNNER_TEMP/fleet.txt"
           ./target/debug/vigil fleet --json localhost | python3 -c "import json,sys; r=json.load(sys.stdin)[0]; assert r['hostname'] and r['version'] and r['state'] in ('healthy','warning','critical'), r; print('fleet json ok:', r['hostname'], r['state'], r['badges'])"
+      # The tunnel and flow tools against the real kernel: a WireGuard
+      # interface whose peer never answers, and the connection tracking table.
+      - name: Tunnels and flows (WireGuard, conntrack)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get install -y wireguard-tools conntrack >/dev/null
+          wg genkey > "$RUNNER_TEMP/wg.key"
+          sudo ip link add vigilwg type wireguard
+          sudo wg set vigilwg listen-port 51899 private-key "$RUNNER_TEMP/wg.key" peer "$(wg genkey | wg pubkey)" allowed-ips 10.99.0.2/32 endpoint 127.0.0.1:51898
+          sudo ip link set vigilwg up
+          sudo ./target/debug/vigil tunnels | tee "$RUNNER_TEMP/tunnels.txt" || true
+          grep -q 'WireGuard vigilwg  (UDP 51899, 1 peers)' "$RUNNER_TEMP/tunnels.txt"
+          grep -q 'never completed a handshake' "$RUNNER_TEMP/tunnels.txt"
+          if grep -qF "$(cat "$RUNNER_TEMP/wg.key")" "$RUNNER_TEMP/tunnels.txt"; then echo "the private key leaked"; exit 1; fi
+          sudo ip link del vigilwg
+          sudo modprobe nf_conntrack || true
+          sudo sysctl -w net.netfilter.nf_conntrack_acct=1 || true
+          sudo iptables -t nat -L >/dev/null 2>&1 || true
+          curl -s -o /dev/null --max-time 10 https://example.com || true
+          sudo ./target/debug/vigil flows | tee "$RUNNER_TEMP/flows.txt" || true
+          grep -Eq '^[0-9]+ flows: ' "$RUNNER_TEMP/flows.txt" || grep -q 'no connection tracking here' "$RUNNER_TEMP/flows.txt"
       # SNMP interop with a real net-snmp agent (Linux: 5.9 with SHA-256; macOS: 5.6).
       - name: SNMP interop (net-snmp)
         if: runner.os != 'Windows'

@@ -1815,7 +1815,7 @@ impl App {
                     if let Some(k) = kinds.iter().find(|k| l.contains(&format!(" {k} "))) {
                         return Some(k.to_string());
                     }
-                    for (needle, key) in [(" open ", "open"), (" refused ", "refused"), (" filtered ", "filtered"), ("CRC", "CRC"), ("DOWN", "port down"), ("discards", "discards")] {
+                    for (needle, key) in [(" open ", "open"), (" refused ", "refused"), (" filtered ", "filtered"), ("BGP ", "BGP peer"), ("OSPF ", "OSPF neighbour"), (" dBm", "optical power"), ("light", "optical power"), ("Power Supply", "chassis"), (" °C", "chassis"), ("CRC", "CRC"), ("DOWN", "port down"), ("discards", "discards")] {
                         if l.contains(needle) {
                             return Some(key.into());
                         }
@@ -1830,6 +1830,14 @@ impl App {
                     Some(tools::Kind::Wifi) => return Some("Wi-Fi".into()),
                     Some(tools::Kind::Trace) => return Some("trace".into()),
                     Some(tools::Kind::Capture) => return Some("capture".into()),
+                    Some(tools::Kind::Tunnels) => {
+                        let l = sel.clone().unwrap_or_default();
+                        return Some(if l.contains("IPsec") || l.contains("SA") || l.contains("Xfrm") || l.contains("<->") { "IPsec" } else { "WireGuard" }.into());
+                    }
+                    Some(tools::Kind::Flows) => {
+                        let l = sel.clone().unwrap_or_default();
+                        return Some(if l.contains("leaves as") || l.contains("forwarded to") || l.contains("translat") { "NAT" } else { "flows" }.into());
+                    }
                     _ => {}
                 }
                 let line = match sel {
@@ -2288,6 +2296,11 @@ impl App {
                 self.run_tool(tools::Kind::Wifi, String::new());
                 return;
             }
+            KeyCode::Char('v') => {
+                self.run_tool(tools::Kind::Tunnels, String::new());
+                return;
+            }
+            KeyCode::Char('f') => tools::Kind::Flows,
             KeyCode::Char('x') => {
                 let running = self
                     .net

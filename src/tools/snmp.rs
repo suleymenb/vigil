@@ -40,6 +40,13 @@ impl Value {
             _ => None,
         }
     }
+    /// Signed readings (dBm, temperatures below zero).
+    pub fn as_i64(&self) -> Option<i64> {
+        match self {
+            Value::Int(i) => Some(*i),
+            v => v.as_u64().map(|n| n as i64),
+        }
+    }
     pub fn text(&self) -> String {
         match self {
             Value::Str(b) => String::from_utf8_lossy(b).trim_matches(char::from(0)).trim().to_string(),
@@ -886,6 +893,10 @@ pub fn report(host: &str, port: u16, auth: Auth, interval: Duration, all: bool, 
         }
     }
 
+    // Routing adjacencies, optics and the chassis: what the interface table can't show.
+    let names: HashMap<u32, (String, bool)> = ifs.iter().map(|(i, x)| (*i, (x.name.clone(), x.admin_up))).collect();
+    device_health(&mut c, &names, emit, &mut findings);
+
     // Findings
     for x in ifs.values() {
         if x.admin_up && !x.oper_up && !noisy(&x.name) && !x.name.contains('.') {
@@ -911,13 +922,219 @@ pub fn report(host: &str, port: u16, auth: Auth, interval: Duration, all: bool, 
         }
     }
     if findings.is_empty() {
-        emit(Tone::Good, "→ no interface problems found".into());
+        emit(Tone::Good, "→ no problems found".into());
     } else {
         for f in &findings {
             emit(Tone::Warn, format!("→ {f}"));
         }
     }
     Ok(findings)
+}
+
+// ───────────────────────── routing, optics, environment ─────────────────────────
+
+const BGP_PEER: &str = "1.3.6.1.2.1.15.3.1";
+const OSPF_NBR: &str = "1.3.6.1.2.1.14.10.1";
+const OSPF3_NBR_STATE: &str = "1.3.6.1.2.1.191.1.9.1.8";
+const JNX_DOM: &str = "1.3.6.1.4.1.2636.3.60.1.1.1.1";
+const JNX_OP_DESCR: &str = "1.3.6.1.4.1.2636.3.1.13.1.5";
+const JNX_OP_STATE: &str = "1.3.6.1.4.1.2636.3.1.13.1.6";
+const JNX_OP_TEMP: &str = "1.3.6.1.4.1.2636.3.1.13.1.7";
+const ENT_SENSOR: &str = "1.3.6.1.2.1.99.1.1.1";
+const CISCO_SENSOR: &str = "1.3.6.1.4.1.9.9.91.1.1.1.1";
+const ENT_PHYS_DESCR: &str = "1.3.6.1.2.1.47.1.1.1.1.2";
+const ENT_PHYS_NAME: &str = "1.3.6.1.2.1.47.1.1.1.1.7";
+
+/// A table walked whole: index (the OID after the column number) → column → value.
+pub fn table_rows(walk: Varbinds, base_len: usize) -> BTreeMap<Vec<u32>, HashMap<u32, Value>> {
+    let mut m: BTreeMap<Vec<u32>, HashMap<u32, Value>> = BTreeMap::new();
+    for (o, v) in walk {
+        if o.len() > base_len + 1 {
+            m.entry(o[base_len + 1..].to_vec()).or_default().insert(o[base_len], v);
+        }
+    }
+    m
+}
+
+fn dotted(parts: &[u32]) -> String {
+    parts.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(".")
+}
+
+pub fn bgp_state(s: u64) -> &'static str {
+    ["?", "Idle", "Connect", "Active", "OpenSent", "OpenConfirm", "Established"].get(s as usize).copied().unwrap_or("?")
+}
+
+pub fn ospf_state(s: u64) -> &'static str {
+    ["?", "Down", "Attempt", "Init", "2-Way", "ExStart", "Exchange", "Loading", "Full"].get(s as usize).copied().unwrap_or("?")
+}
+
+/// Why a BGP session that should be up is in this state.
+pub fn bgp_hint(state: u64) -> &'static str {
+    match state {
+        1 => "shut on the far side, no route to the peer, or it keeps being reset",
+        2 | 3 => "TCP 179 does not connect: the peer address is unreachable, a filter blocks it, the source address is wrong (update-source / local-address) or the far side has no session for us",
+        4 | 5 => "the session opens and stalls: AS number, authentication key or capabilities differ",
+        _ => "",
+    }
+}
+
+/// Why an OSPF neighbour is not Full. 2-Way is normal between routers that are not DR or BDR.
+pub fn ospf_hint(state: u64) -> Option<&'static str> {
+    match state {
+        1 | 2 => Some("no hellos arrive: link, filter on protocol 89 / 224.0.0.5, or the neighbour is gone"),
+        3 => Some("we hear it, it does not hear us: one-way traffic, or area, timers, network type or authentication differ"),
+        5 | 6 => Some("stuck exchanging databases: almost always an MTU mismatch between the two interfaces"),
+        7 => Some("still loading the database: transient, or lost LS requests on a bad link"),
+        _ => None,
+    }
+}
+
+/// An ENTITY-SENSOR reading in base units: `raw` has `precision` decimals
+/// in a unit scaled by 10^(3·(scale−9)) (8 = milli, 9 = units, 10 = kilo).
+pub fn sensor_value(raw: i64, scale: u64, precision: u64) -> f64 {
+    raw as f64 / 10f64.powi(precision.min(12) as i32) * 10f64.powi((scale.clamp(1, 17) as i32 - 9) * 3)
+}
+
+/// What a receive level means for a port that should be up.
+pub fn rx_power_verdict(dbm: f64) -> Option<String> {
+    if dbm <= -30.0 {
+        Some("no light received: fibre unplugged or broken, the far end's laser off, or transmit and receive swapped".to_string())
+    } else if dbm < -18.0 {
+        Some(format!("receive power is low ({dbm:.1} dBm, below what most 1G/10G optics need): clean the connectors, check the fibre, patch panels and the far end's transmit power"))
+    } else {
+        None
+    }
+}
+
+/// BGP peers, OSPF neighbours, optical levels and the chassis (power, fans,
+/// temperature), from the standard MIBs and Juniper's and Cisco's own.
+/// `ifaces`: ifIndex → (name, administratively up).
+fn device_health(c: &mut Client, ifaces: &HashMap<u32, (String, bool)>, emit: &dyn Fn(Tone, String), findings: &mut Vec<String>) {
+    let base = |s: &str| oid(s);
+    let walk = |c: &mut Client, s: &str| c.walk(&oid(s)).unwrap_or_default();
+    let num = |row: &HashMap<u32, Value>, col: u32| row.get(&col).and_then(Value::as_u64).unwrap_or(0);
+
+    // ── BGP (BGP4-MIB: IPv4 peers)
+    let bgp = table_rows(walk(c, BGP_PEER), base(BGP_PEER).len());
+    let ospf = table_rows(walk(c, OSPF_NBR), base(OSPF_NBR).len());
+    let ospf3 = walk(c, OSPF3_NBR_STATE);
+    if !bgp.is_empty() || !ospf.is_empty() || !ospf3.is_empty() {
+        emit(Tone::Head, "  Routing".into());
+    }
+    for (idx, row) in &bgp {
+        let (state, admin_up, since) = (num(row, 2), num(row, 3) != 1, num(row, 16));
+        let peer = dotted(idx);
+        let label = format!("    BGP  {peer:<16} AS{:<10} {:<12} {}", num(row, 9), bgp_state(state), crate::util::fmt_duration(since));
+        if state == 6 {
+            emit(if since < 600 { Tone::Warn } else { Tone::Normal }, label);
+            if since < 600 {
+                findings.push(format!("BGP peer {peer} came up {} ago: the session flapped", crate::util::fmt_duration(since)));
+            }
+        } else if admin_up {
+            emit(Tone::Bad, label);
+            findings.push(format!("BGP peer {peer} (AS{}) is {}, not Established: {}", num(row, 9), bgp_state(state), bgp_hint(state)));
+        } else {
+            emit(Tone::Dim, format!("{label} (shut)"));
+        }
+    }
+    let mut ospf_rows: Vec<(String, String, u64)> = ospf.iter().map(|(idx, row)| (row.get(&3).map(Value::text).unwrap_or_default(), dotted(&idx[..idx.len().min(4)]), num(row, 6))).collect();
+    // OSPFv3: the router id is the last part of the index.
+    ospf_rows.extend(ospf3.iter().map(|(o, v)| (std::net::Ipv4Addr::from(*o.last().unwrap_or(&0)).to_string(), "v3".to_string(), v.as_u64().unwrap_or(0))));
+    for (router, addr, state) in ospf_rows {
+        let hint = ospf_hint(state);
+        emit(if hint.is_some() { Tone::Bad } else { Tone::Normal }, format!("    OSPF {router:<16} {addr:<12} {}", ospf_state(state)));
+        if let Some(h) = hint {
+            findings.push(format!("OSPF neighbour {router} is {}, not Full: {h}", ospf_state(state)));
+        }
+    }
+
+    // ── Optics: Juniper DOM per interface, then ENTITY-SENSOR dBm sensors (Arista, Cisco, others)
+    let mut optics: Vec<(Tone, String)> = Vec::new();
+    for (idx, row) in table_rows(walk(c, JNX_DOM), base(JNX_DOM).len()) {
+        let Some((name, admin_up)) = idx.first().and_then(|i| ifaces.get(i)) else { continue };
+        let dbm = |col: u32| row.get(&col).and_then(Value::as_i64).map(|v| v as f64 / 100.0);
+        let (Some(rx), Some(tx)) = (dbm(5), dbm(7)) else { continue };
+        let temp = row.get(&8).and_then(Value::as_i64).filter(|t| *t != 0).map_or(String::new(), |t| format!("  {t} °C"));
+        let verdict = rx_power_verdict(rx).filter(|_| *admin_up);
+        optics.push((if verdict.is_some() { Tone::Bad } else { Tone::Normal }, format!("    {name:<18} rx {rx:>6.1} dBm   tx {tx:>6.1} dBm{temp}")));
+        if let Some(v) = verdict {
+            findings.push(format!("{name}: {v}"));
+        } else if *admin_up && tx <= -30.0 {
+            findings.push(format!("{name}: the transmit laser is off or has failed ({tx:.1} dBm)"));
+        }
+    }
+    let mut temps: Vec<(f64, String)> = Vec::new();
+    let mut broken: Vec<String> = Vec::new();
+    for sensor_base in [ENT_SENSOR, CISCO_SENSOR] {
+        let sensors = table_rows(walk(c, sensor_base), base(sensor_base).len());
+        if sensors.is_empty() {
+            continue;
+        }
+        let mut names = column(c, ENT_PHYS_NAME);
+        if names.values().all(|v| v.text().is_empty()) {
+            names = column(c, ENT_PHYS_DESCR);
+        }
+        for (idx, row) in sensors {
+            let name = idx.first().and_then(|i| names.get(i)).map(Value::text).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("sensor {}", dotted(&idx)));
+            let Some(raw) = row.get(&4).and_then(Value::as_i64) else { continue };
+            let value = sensor_value(raw, num(&row, 2), num(&row, 3));
+            let status = num(&row, 5);
+            if status == 3 {
+                broken.push(name.clone());
+            }
+            if status != 1 && status != 0 {
+                continue;
+            }
+            match num(&row, 1) {
+                14 => {
+                    let low = name.to_lowercase();
+                    let rx = low.contains("rx") || low.contains("receive");
+                    let verdict = rx_power_verdict(value).filter(|_| rx);
+                    optics.push((if verdict.is_some() { Tone::Bad } else { Tone::Normal }, format!("    {:<34} {value:>6.1} dBm", crate::util::truncate(&name, 34))));
+                    if let Some(v) = verdict {
+                        findings.push(format!("{name}: {v}"));
+                    }
+                }
+                8 => temps.push((value, name)),
+                _ => {}
+            }
+        }
+        break;
+    }
+    if !optics.is_empty() {
+        emit(Tone::Head, "  Optics".into());
+        for (tone, line) in optics.into_iter().take(120) {
+            emit(tone, line);
+        }
+    }
+
+    // ── Environment: Juniper's operating table, and the sensors above
+    let jnx_names: HashMap<Vec<u32>, String> = walk(c, JNX_OP_DESCR).into_iter().map(|(o, v)| (o[base(JNX_OP_DESCR).len()..].to_vec(), v.text())).collect();
+    let mut down: Vec<String> = Vec::new();
+    for (o, v) in walk(c, JNX_OP_STATE) {
+        if v.as_u64() == Some(6) {
+            down.extend(jnx_names.get(&o[base(JNX_OP_STATE).len()..]).cloned());
+        }
+    }
+    for (o, v) in walk(c, JNX_OP_TEMP) {
+        if let (Some(t), Some(name)) = (v.as_i64().filter(|t| *t > 0), jnx_names.get(&o[base(JNX_OP_TEMP).len()..])) {
+            temps.push((t as f64, name.clone()));
+        }
+    }
+    temps.sort_by(|a, b| b.0.total_cmp(&a.0));
+    if !temps.is_empty() || !down.is_empty() || !broken.is_empty() {
+        emit(Tone::Head, "  Environment".into());
+        for name in down.iter().chain(&broken) {
+            emit(Tone::Bad, format!("    {name}: DOWN"));
+            findings.push(format!("{name} is down or not operational: a power supply, fan or module needs replacing (or has no input power)"));
+        }
+        for (t, name) in temps.iter().take(4) {
+            emit(if *t >= 75.0 { Tone::Warn } else { Tone::Normal }, format!("    {:<34} {t:.0} °C", crate::util::truncate(name, 34)));
+        }
+        if let Some((t, name)) = temps.first().filter(|(t, _)| *t >= 75.0) {
+            findings.push(format!("{name} is at {t:.0} °C: check airflow, fans and the room"));
+        }
+    }
 }
 
 /// Parse the prompt form: `HOST [COMMUNITY]`.
@@ -933,6 +1150,28 @@ mod tests {
 
     fn hex(s: &str) -> Vec<u8> {
         (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    }
+
+    #[test]
+    fn sensors_states_and_light_levels() {
+        // ENTITY-SENSOR: raw / 10^precision, in a unit scaled by 10^(3·(scale−9)).
+        assert_eq!(sensor_value(345, 9, 1), 34.5);
+        assert_eq!(sensor_value(-320, 9, 2), -3.2);
+        assert!((sensor_value(3300, 8, 0) - 3.3).abs() < 1e-9, "millivolts to volts");
+        assert_eq!(sensor_value(12, 10, 0), 12_000.0);
+        assert!(rx_power_verdict(-3.2).is_none() && rx_power_verdict(-17.9).is_none());
+        assert!(rx_power_verdict(-21.5).unwrap().contains("-21.5 dBm"));
+        assert!(rx_power_verdict(-40.0).unwrap().starts_with("no light received"));
+        assert_eq!((bgp_state(6), bgp_state(3), bgp_state(99)), ("Established", "Active", "?"));
+        assert_eq!((ospf_state(8), ospf_state(4), ospf_state(5)), ("Full", "2-Way", "ExStart"));
+        // 2-Way and Full are fine; everything else gets a reason.
+        assert!(ospf_hint(4).is_none() && ospf_hint(8).is_none());
+        assert!(ospf_hint(3).unwrap().contains("one-way") && ospf_hint(6).unwrap().contains("MTU"));
+        assert!(bgp_hint(4).contains("authentication") && bgp_hint(6).is_empty());
+        // A whole table walked at once is split into rows by index.
+        let rows = table_rows(vec![(oid("1.3.6.1.2.1.15.3.1.2.10.0.0.1"), Value::Int(6)), (oid("1.3.6.1.2.1.15.3.1.9.10.0.0.1"), Value::Gauge(65001)), (oid("1.3.6.1.2.1.15.3.1.2.10.0.0.2"), Value::Int(3))], oid(BGP_PEER).len());
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[&vec![10, 0, 0, 1]][&9], Value::Gauge(65001));
     }
 
     #[test]
@@ -1008,6 +1247,7 @@ mod tests {
                         t[0] = 0x42;
                         t
                     }
+                    Value::Ip(a) => tlv(0x40, a),
                     Value::NoSuch => tlv(0x80, &[]),
                     Value::EndOfMib => tlv(0x82, &[]),
                     _ => tlv(0x05, &[]),
@@ -1035,6 +1275,30 @@ mod tests {
             t.push((oid(&format!("{IF_HIGHSPEED}.{i}")), Value::Gauge(1000)));
             t.push((oid(&format!("{IF_HC_IN}.{i}")), Value::Counter64(1_000_000)));
         }
+        // BGP: one session up for two days, one stuck in Active, one shut.
+        for (peer, state, admin, asn, since) in [("10.0.0.1", 6i64, 2i64, 65001u64, 172_800u64), ("10.0.0.2", 3, 2, 65002, 4000), ("10.0.0.3", 1, 1, 65003, 0)] {
+            t.push((oid(&format!("{BGP_PEER}.2.{peer}")), Value::Int(state)));
+            t.push((oid(&format!("{BGP_PEER}.3.{peer}")), Value::Int(admin)));
+            t.push((oid(&format!("{BGP_PEER}.9.{peer}")), Value::Gauge(asn)));
+            t.push((oid(&format!("{BGP_PEER}.16.{peer}")), Value::Gauge(since)));
+        }
+        // OSPF: one Full, one stuck in ExStart.
+        for (nbr, router, state) in [("192.0.2.1.0", [10u8, 255, 0, 1], 8i64), ("192.0.2.2.0", [10, 255, 0, 2], 5)] {
+            t.push((oid(&format!("{OSPF_NBR}.3.{nbr}")), Value::Ip(router)));
+            t.push((oid(&format!("{OSPF_NBR}.6.{nbr}")), Value::Int(state)));
+        }
+        // Optics on both ports: one healthy, one dark.
+        for (i, rx, tx) in [(501u32, -320i64, -210i64), (502, -4000, -230)] {
+            t.push((oid(&format!("{JNX_DOM}.5.{i}")), Value::Int(rx)));
+            t.push((oid(&format!("{JNX_DOM}.7.{i}")), Value::Int(tx)));
+            t.push((oid(&format!("{JNX_DOM}.8.{i}")), Value::Int(41)));
+        }
+        // Chassis: a dead power supply and a warm routing engine.
+        for (idx, name, state, temp) in [("2.1.0.0", "Power Supply 0", 2i64, 0i64), ("2.2.0.0", "Power Supply 1", 6, 0), ("9.1.0.0", "Routing Engine 0", 2, 48)] {
+            t.push((oid(&format!("{JNX_OP_DESCR}.{idx}")), Value::Str(name.as_bytes().to_vec())));
+            t.push((oid(&format!("{JNX_OP_STATE}.{idx}")), Value::Int(state)));
+            t.push((oid(&format!("{JNX_OP_TEMP}.{idx}")), Value::Int(temp)));
+        }
         t.sort_by(|a, b| a.0.cmp(&b.0));
         let port = fake_agent(t);
         let mut c = Client::connect("127.0.0.1", port, Auth::V2c { community: "public".into() }, Duration::from_secs(1)).unwrap();
@@ -1046,6 +1310,15 @@ mod tests {
         let out = lines.lock().unwrap().join("\n");
         assert!(out.contains("sw-core-1") && out.contains("ge-0/0/1"), "{out}");
         assert!(findings.iter().any(|f| f.contains("ge-0/0/1 is enabled but DOWN")), "{findings:?}");
+        // Routing, optics and the chassis.
+        for want in ["BGP  10.0.0.1", "AS65001", "Established", "OSPF 10.255.0.1", "Full", "ge-0/0/0           rx   -3.2 dBm   tx   -2.1 dBm  41 °C", "Power Supply 1: DOWN", "Routing Engine 0", "48 °C"] {
+            assert!(out.contains(want), "{want:?} missing in\n{out}");
+        }
+        for want in ["BGP peer 10.0.0.2 (AS65002) is Active, not Established: TCP 179 does not connect", "OSPF neighbour 10.255.0.2 is ExStart, not Full: stuck exchanging databases: almost always an MTU mismatch", "ge-0/0/1: no light received", "Power Supply 1 is down or not operational"] {
+            assert!(findings.iter().any(|f| f.starts_with(want)), "{want:?} missing in {findings:#?}");
+        }
+        // A session that is shut is not a finding.
+        assert!(!findings.iter().any(|f| f.contains("10.0.0.3")), "{findings:?}");
         // Wrong community: a clear timeout message, not a hang.
         let mut bad = Client::connect("127.0.0.1", port, Auth::V2c { community: "nope".into() }, Duration::from_millis(300)).unwrap();
         assert!(bad.get(&[oid("1.3.6.1.2.1.1.5.0")]).unwrap_err().contains("wrong community"));

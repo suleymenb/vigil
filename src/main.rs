@@ -231,6 +231,14 @@ enum Command {
     },
     /// Wi-Fi link: signal, noise, SNR, channel, band, rate
     Wifi,
+    /// VPN tunnels: WireGuard handshakes and traffic per peer, IPsec SAs per direction, error counters (root)
+    #[command(alias = "vpn")]
+    Tunnels,
+    /// Who talks through this router / NAT gateway / container host: top talkers, NAT translations, unanswered flows (Linux, root)
+    Flows {
+        /// Only flows matching this: an address, a port (:443) or "nat"
+        filter: Vec<String>,
+    },
     /// One table with the health of many servers, over SSH (no agent): vigil fleet web1 db1 deploy@10.0.0.5
     Fleet {
         /// Hosts as ssh takes them: name, user@host, host:port. Without any: [fleet] hosts in the config
@@ -378,6 +386,8 @@ fn main() -> Result<()> {
             Command::Syslog { port, filter, write } => tools::cli::syslog(*port, filter.as_deref(), write.as_deref()),
             Command::Dhcp { interface, time } => tools::cli::dhcp(interface.as_deref(), *time),
             Command::Wifi => tools::cli::wifi(),
+            Command::Tunnels => tools::cli::tunnels(),
+            Command::Flows { filter } => tools::cli::flows(&filter.join(" ")),
             Command::Capture { interface, time, count, write, open, filter } => tools::cli::capture(interface.as_deref(), *time, *count, write.as_deref(), *open, &filter.join(" ")),
             Command::Perf { host, server, port, time, parallel, reverse, internet } => {
                 tools::cli::perf(host.as_deref(), *server, *port, *time, *parallel, *reverse, *internet, &settings)

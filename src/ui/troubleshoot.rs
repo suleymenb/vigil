@@ -58,7 +58,7 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
     out
 }
 
-const MENU: [(&str, &str, &str); 12] = [
+const MENU: [(&str, &str, &str); 14] = [
     ("d", "doctor", "walk L1 → L7: link, NIC errors, ARP, IP, gateway, internet, MTU, TCP, clock, TLS, DNS, HTTP"),
     ("c", "calc", "subnet calculator: 10.0.0.0/22 /24 · 10.1.2.3 255.255.252.0 · 10.0.0.0/22 10.0.4.1 · 2001:db8::/48"),
     ("m", "mtu", "path MTU with don't-fragment pings; finds PPPoE, tunnels and PMTU black holes"),
@@ -69,6 +69,8 @@ const MENU: [(&str, &str, &str); 12] = [
     ("l", "syslog", "receive device logs live: link flaps, OSPF/BGP, STP, logins, commits (x stops)"),
     ("o", "dhcp", "which DHCP servers answer here: finds rogue servers (needs root)"),
     ("w", "wifi", "signal, noise, SNR, channel, band and rate of the Wi-Fi link"),
+    ("v", "tunnels", "WireGuard and IPsec: handshakes, traffic per direction, why a tunnel that is up passes nothing"),
+    ("f", "flows", "who talks through this router / NAT / container host: top talkers, translations: 10.0.0.5 · :443 · nat"),
     ("p", "perf", "throughput to a host running `vigil perf --server` (blank: HTTP download test)"),
     ("t", "capture", "packets to a .pcap for Wireshark: en0 30s port 443 · 500p host 10.0.0.5 (Network view: C)"),
 ];
@@ -134,7 +136,7 @@ fn output(f: &mut Frame, app: &mut App, area: Rect) {
             ]));
         }
         lines.push(Line::raw(""));
-        lines.push(Line::styled("   The same tools on the command line: vigil doctor · calc · dns · mtu · reach · trace · snmp · syslog · dhcp · wifi · perf · capture", Style::new().fg(theme::dim())));
+        lines.push(Line::styled("   The same tools on the command line: vigil doctor · calc · dns · mtu · reach · trace · snmp · syslog · dhcp · wifi · tunnels · flows · perf · capture", Style::new().fg(theme::dim())));
         lines.push(Line::styled("   Targets live in [troubleshoot] in the config file; nothing is contacted until you run a tool.", Style::new().fg(theme::dim())));
         f.render_widget(Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }).block(block), area);
         return;

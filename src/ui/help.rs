@@ -152,6 +152,8 @@ pub static SECTIONS: &[Section] = &[
             ("l", "syslog receiver"),
             ("o", "rogue DHCP server check"),
             ("w", "Wi-Fi details"),
+            ("v", "tunnels: WireGuard and IPsec, per direction"),
+            ("f", "flows through this host: top talkers and NAT"),
             ("p", "throughput test"),
             ("t", "packet capture for Wireshark"),
             ("x", "stop the running tool"),

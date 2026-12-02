@@ -7,12 +7,14 @@ pub mod cli;
 pub mod dhcp;
 pub mod dnsq;
 pub mod doctor;
+pub mod flows;
 pub mod mtu;
 pub mod netcalc;
 pub mod perf;
 pub mod reach;
 pub mod snmp;
 pub mod syslog;
+pub mod tunnels;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -51,6 +53,8 @@ pub enum Kind {
     Dhcp,
     Wifi,
     Trace,
+    Tunnels,
+    Flows,
 }
 
 impl Kind {
@@ -68,6 +72,8 @@ impl Kind {
             Kind::Dhcp => "DHCP servers",
             Kind::Wifi => "Wi-Fi",
             Kind::Trace => "path trace",
+            Kind::Tunnels => "tunnels",
+            Kind::Flows => "flows and NAT",
         }
     }
 }
@@ -228,6 +234,16 @@ pub fn start(store: Arc<Mutex<ToolStore>>, kind: Kind, arg: String, settings: Se
             }
             Kind::Wifi => {
                 crate::collect::wifi::report(&emit);
+                Vec::new()
+            }
+            Kind::Tunnels => {
+                tunnels::run(&emit);
+                Vec::new()
+            }
+            Kind::Flows => {
+                if let Err(e) = flows::run(&arg, &emit) {
+                    emit(Tone::Bad, e);
+                }
                 Vec::new()
             }
             Kind::Trace => {

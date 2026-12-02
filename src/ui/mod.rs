@@ -275,7 +275,7 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
         Tab::System => vec![("e", theme::sym("units ⇄ kernel events", "units / kernel events")), (theme::enter(), "reload journal")],
         Tab::Users => vec![("↑↓", "select")],
         Tab::Timeline => vec![("s", "kind"), ("w", "1 / 7 / 30 days"), ("r", "read again"), ("/", "filter")],
-        Tab::Troubleshoot => vec![("d", "doctor"), ("c", "calc"), ("m", "mtu"), ("n", "dns"), ("r", "reach"), ("e", "trace"), ("s", "snmp"), ("l", "syslog"), ("o", "dhcp"), ("w", "wifi"), ("p", "perf"), ("t", "capture"), ("x", "stop")],
+        Tab::Troubleshoot => vec![("d", "doctor"), ("c", "calc"), ("m", "mtu"), ("n", "dns"), ("r", "reach"), ("e", "trace"), ("s", "snmp"), ("l", "syslog"), ("o", "dhcp"), ("w", "wifi"), ("v", "tunnels"), ("f", "flows"), ("p", "perf"), ("t", "capture"), ("x", "stop")],
         Tab::Firewall => vec![("z", "hide zero"), ("s", "sort by rate")],
         Tab::Files => vec![(theme::enter(), "who uses this"), ("p", "proc files"), ("r", "rerun"), ("x", "signal")],
         Tab::Storage => vec![],
@@ -328,6 +328,8 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
                 crate::tools::Kind::Snmp => ("SNMP", "device [community]: 10.0.0.1 · sw1 public (v3: [snmp] in the config)"),
                 crate::tools::Kind::Dhcp => ("DHCP", "[interface]: blank = default route · en0 · eth0 (needs root)"),
                 crate::tools::Kind::Wifi => ("WIFI", ""),
+                crate::tools::Kind::Tunnels => ("TUNNELS", ""),
+                crate::tools::Kind::Flows => ("FLOWS", "blank = everything · 10.0.0.5 (one address) · :443 (a port) · nat (only translated)"),
                 crate::tools::Kind::Trace => ("TRACE", "host [tcp PORT | udp]: 1.1.1.1 · app.example.com tcp 443 · 10.0.0.9 udp"),
             };
             Line::from(vec![

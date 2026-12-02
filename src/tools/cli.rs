@@ -227,6 +227,21 @@ pub fn dhcp(iface: Option<&str>, secs: u64) -> i32 {
     }
 }
 
+/// Exit code 1 when a tunnel has a problem.
+pub fn tunnels() -> i32 {
+    i32::from(super::tunnels::run(&emit) > 0)
+}
+
+pub fn flows(filter: &str) -> i32 {
+    match super::flows::run(filter, &emit) {
+        Ok(_) => 0,
+        Err(e) => {
+            eprintln!("vigil flows: {e}");
+            2
+        }
+    }
+}
+
 pub fn wifi() -> i32 {
     i32::from(crate::collect::wifi::report(&emit) == 0)
 }
