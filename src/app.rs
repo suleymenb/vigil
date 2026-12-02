@@ -19,6 +19,7 @@ use crate::collect::l2::{self, L2Store};
 use crate::collect::limits::{self, Limits};
 use crate::collect::services::{self, ServiceStore};
 use crate::collect::sessions::{self, SessionStore};
+use crate::collect::timeline::{self, TimelineStore};
 use crate::collect::system::DeepInfo;
 use crate::collect::trace::{self, TraceStore};
 use crate::collect::firewall::{self, FwRule, FwStore};
@@ -45,11 +46,12 @@ pub enum Tab {
     Containers,
     System,
     Users,
+    Timeline,
     Troubleshoot,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 13] = [
+    pub const ALL: [Tab; 14] = [
         Tab::Overview,
         Tab::Processes,
         Tab::Network,
@@ -62,6 +64,7 @@ impl Tab {
         Tab::Containers,
         Tab::System,
         Tab::Users,
+        Tab::Timeline,
         Tab::Troubleshoot,
     ];
 
@@ -79,6 +82,7 @@ impl Tab {
             Tab::Containers => "Containers",
             Tab::System => "System",
             Tab::Users => "Users",
+            Tab::Timeline => "Timeline",
             Tab::Troubleshoot => "Troubleshoot",
         }
     }
@@ -89,6 +93,7 @@ impl Tab {
             Tab::Containers => '0',
             Tab::System => 'S',
             Tab::Users => 'U',
+            Tab::Timeline => 'A',
             Tab::Troubleshoot => 'W',
             t => char::from(b'1' + t.index() as u8),
         }
@@ -104,6 +109,7 @@ impl Tab {
             "processes" => "procs".to_string(),
             "open files" | "openfiles" => "files".to_string(),
             "tools" | "doctor" => "troubleshoot".to_string(),
+            "changes" | "history" | "what changed" => "timeline".to_string(),
             _ => s,
         };
         Tab::ALL
@@ -598,6 +604,9 @@ pub struct NetHandles {
     pub trace: Arc<Mutex<TraceStore>>,
     pub sessions: Arc<Mutex<SessionStore>>,
     pub sessions_active: Arc<AtomicBool>,
+    pub timeline: Arc<Mutex<TimelineStore>>,
+    pub timeline_active: Arc<AtomicBool>,
+    pub timeline_refresh: Arc<AtomicBool>,
     pub l2: Arc<Mutex<L2Store>>,
     pub l2_active: Arc<AtomicBool>,
     pub tools: Arc<Mutex<ToolStore>>,
@@ -625,6 +634,9 @@ impl NetHandles {
             trace: Arc::default(),
             sessions: Arc::default(),
             sessions_active: Arc::default(),
+            timeline: Arc::default(),
+            timeline_active: Arc::default(),
+            timeline_refresh: Arc::default(),
             l2: Arc::default(),
             l2_active: Arc::default(),
             tools: Arc::default(),
@@ -656,6 +668,7 @@ impl NetHandles {
         containers::spawn_worker(h.containers.clone(), h.containers_active.clone());
         services::spawn_worker(h.services.clone(), h.services_active.clone());
         sessions::spawn_worker(h.sessions.clone(), h.sessions_active.clone());
+        timeline::spawn_worker(h.timeline.clone(), h.timeline_active.clone(), h.timeline_refresh.clone(), h.kmsg.clone());
         l2::spawn_worker(h.l2.clone(), h.netinfo.clone(), h.l2_active.clone());
         crate::collect::procbw::spawn_worker(h.procbw.clone(), h.procbw_active.clone());
         (h, warnings)
@@ -744,6 +757,11 @@ pub struct App {
     pub sys_events_focus: bool,
     pub ev_state: TableState,
     pub users_state: TableState,
+    pub timeline_state: TableState,
+    pub timeline_filter: String,
+    /// Timeline: only this kind of event (None = all), and how many days back.
+    pub timeline_kind: Option<&'static str>,
+    pub timeline_days: i64,
     pub tool_state: TableState,
     pub tool_kind: tools::Kind,
     /// Process shown in the inspector (Enter on a process).
@@ -843,6 +861,10 @@ impl App {
             sys_events_focus: false,
             ev_state: TableState::default().with_selected(0),
             users_state: TableState::default().with_selected(0),
+            timeline_state: TableState::default().with_selected(0),
+            timeline_filter: String::new(),
+            timeline_kind: None,
+            timeline_days: 7,
             tool_state: TableState::default(),
             explain: false,
             key_map: keys,
@@ -916,6 +938,7 @@ impl App {
         self.net.containers_active.store(self.tab == Tab::Containers, Relaxed);
         self.net.services_active.store(self.tab == Tab::System, Relaxed);
         self.net.sessions_active.store(self.tab == Tab::Users, Relaxed);
+        self.net.timeline_active.store(self.tab == Tab::Timeline, Relaxed);
         self.net.l2_active.store(self.tab == Tab::Troubleshoot, Relaxed);
         self.net.procbw_active.store(matches!(self.tab, Tab::Network | Tab::Processes) || self.proc_sort == ProcSort::Net, Relaxed);
     }
@@ -1041,6 +1064,9 @@ impl App {
         if let Ok(k) = self.net.kmsg.lock() {
             inputs.events = k.events.iter().cloned().collect();
         }
+        // The Timeline view's list when it has been opened; read now otherwise.
+        let seen = self.net.timeline.lock().ok().filter(|t| t.updated.is_some()).map(|t| t.events.as_ref().clone());
+        inputs.timeline = seen.unwrap_or_else(|| timeline::collect_once().0);
         match crate::report::write_from_tui(&self.sampler, &entries, backend, &self.cfg.alerts, &inputs) {
             Ok(p) => self.set_status(format!("report written to {}", p.display()), theme::green()),
             Err(e) => self.set_status(format!("report failed: {e}"), theme::red()),
@@ -1088,6 +1114,7 @@ impl App {
                 0
             }
             + if self.tab == Tab::Users { v(self.net.sessions.try_lock().ok().map(|s| s.version)) } else { 0 }
+            + if self.tab == Tab::Timeline { v(self.net.timeline.try_lock().ok().map(|s| s.version)) } else { 0 }
             + if self.inspect.is_some() {
                 v(self.inspect_files.try_lock().ok().map(|s| s.version)) + v(self.net.services.try_lock().ok().map(|s| s.version))
             } else {
@@ -1351,6 +1378,7 @@ impl App {
             Tab::System if self.sys_events_focus => self.net.kmsg.try_lock().map(|k| k.events.len()).unwrap_or(0),
             Tab::System => self.net.services.try_lock().map(|s| s.units.len()).unwrap_or(0),
             Tab::Users => self.net.sessions.try_lock().map(|s| s.sessions.len()).unwrap_or(0),
+            Tab::Timeline => self.timeline_rows().1.len(),
             Tab::Troubleshoot => self.net.tools.try_lock().map(|s| s.lines.len()).unwrap_or(0),
             _ => 0,
         }
@@ -1369,6 +1397,7 @@ impl App {
             Tab::System if self.sys_events_focus => Some(&mut self.ev_state),
             Tab::System => Some(&mut self.svc_state),
             Tab::Users => Some(&mut self.users_state),
+            Tab::Timeline => Some(&mut self.timeline_state),
             Tab::Troubleshoot => Some(&mut self.tool_state),
             _ => None,
         }
@@ -1398,6 +1427,7 @@ impl App {
             Tab::Sockets => Some(&mut self.sock_filter),
             Tab::Files => Some(&mut self.files_filter),
             Tab::Firewall => Some(&mut self.fw_filter),
+            Tab::Timeline => Some(&mut self.timeline_filter),
             _ => None,
         }
     }
@@ -1518,6 +1548,11 @@ impl App {
             Tab::Firewall => {
                 let rows = self.fw_rows();
                 rows.get(self.fw_state.selected()?).map(|r| ("rule".into(), format!("{} {}", r.rule, r.verdict)))
+            }
+            Tab::Timeline => {
+                let (events, rows) = self.timeline_rows();
+                let e = events.get(*rows.get(self.timeline_state.selected()?)?)?;
+                Some(("event".into(), if e.detail.is_empty() { e.text.clone() } else { format!("{}\n{}", e.text, e.detail) }))
             }
             Tab::Users => {
                 let s = self.net.sessions.try_lock().ok()?;
@@ -1791,6 +1826,11 @@ impl App {
                 })
             }
             Tab::Storage => Some("storage".into()),
+            Tab::Timeline => {
+                let (events, rows) = self.timeline_rows();
+                let kind = rows.get(self.timeline_state.selected().unwrap_or(0)).and_then(|i| events.get(*i)).map_or("timeline", |e| e.kind);
+                Some(if kind == "timeline" { kind.to_string() } else { format!("timeline {kind}") })
+            }
             Tab::Users => {
                 let failed = self.net.sessions.try_lock().map(|s| s.failed_total).unwrap_or(0);
                 Some(if failed > 0 { "SSH FAILS" } else { "sessions" }.into())
@@ -1988,6 +2028,17 @@ impl App {
                     "troubleshoot",
                     vec!["tone", "text"],
                     t.lines.iter().map(|l| vec![format!("{:?}", l.tone).to_ascii_lowercase(), l.text.clone()]).collect(),
+                )
+            }
+            Tab::Timeline => {
+                let (events, rows) = self.timeline_rows();
+                (
+                    "timeline",
+                    vec!["time", "kind", "level", "what", "detail"],
+                    rows.iter()
+                        .filter_map(|i| events.get(*i))
+                        .map(|e| vec![crate::report::utc_timestamp(std::time::UNIX_EPOCH + Duration::from_secs(e.at.max(0) as u64)), e.kind.to_string(), format!("{:?}", e.level).to_lowercase(), e.text.clone(), e.detail.replace('\n', "; ")])
+                        .collect(),
                 )
             }
             Tab::Users => {
@@ -2290,6 +2341,49 @@ impl App {
         }
     }
 
+    /// Timeline: `s` shows one kind of event at a time, `w` changes how far
+    /// back it looks, `r` reads the sources again now.
+    fn key_timeline(&mut self, k: KeyEvent) {
+        match k.code {
+            KeyCode::Char('s') => {
+                let kinds = timeline::KINDS;
+                self.timeline_kind = match self.timeline_kind {
+                    None => Some(kinds[0]),
+                    Some(cur) => kinds.iter().position(|x| *x == cur).and_then(|i| kinds.get(i + 1)).copied(),
+                };
+                self.timeline_state.select(Some(0));
+            }
+            KeyCode::Char('w') => {
+                self.timeline_days = match self.timeline_days {
+                    1 => 7,
+                    7 => timeline::WINDOW_DAYS,
+                    _ => 1,
+                };
+                self.timeline_state.select(Some(0));
+            }
+            KeyCode::Char('r') => {
+                self.net.timeline_refresh.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.set_status("reading the timeline sources again…", theme::cyan());
+            }
+            _ => {}
+        }
+    }
+
+    /// The events the Timeline view shows: the shared list and the indices
+    /// that pass the window, the kind and the text filter.
+    pub fn timeline_rows(&self) -> (Arc<Vec<timeline::Event>>, Vec<usize>) {
+        let events = self.net.timeline.try_lock().map(|s| s.events.clone()).unwrap_or_default();
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) - self.timeline_days * 86_400;
+        let needle = self.timeline_filter.to_lowercase();
+        let rows = events
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.at >= since && self.timeline_kind.is_none_or(|k| k == e.kind) && (needle.is_empty() || e.text.to_lowercase().contains(&needle) || e.kind.contains(&needle) || e.detail.to_lowercase().contains(&needle)))
+            .map(|(i, _)| i)
+            .collect();
+        (events, rows)
+    }
+
     fn key_firewall(&mut self, k: KeyEvent) {
         match k.code {
             KeyCode::Char('z') => self.fw_hide_zero = !self.fw_hide_zero,
@@ -2350,6 +2444,7 @@ impl App {
             KeyCode::Char('0') => self.tab = Tab::Containers,
             KeyCode::Char('S') => self.tab = Tab::System,
             KeyCode::Char('U') => self.tab = Tab::Users,
+            KeyCode::Char('A') => self.tab = Tab::Timeline,
             KeyCode::Char('W') => self.tab = Tab::Troubleshoot,
             KeyCode::Char('y') => self.copy(),
             KeyCode::Char('E') => self.export(),
@@ -2409,6 +2504,7 @@ impl App {
                 Tab::Probes => self.key_probes(k),
                 Tab::System => self.key_system(k),
                 Tab::Firewall => self.key_firewall(k),
+                Tab::Timeline => self.key_timeline(k),
                 Tab::Troubleshoot => self.key_troubleshoot(k),
                 Tab::Network => {
                     // C: capture on the selected interface (Troubleshoot shows the progress).

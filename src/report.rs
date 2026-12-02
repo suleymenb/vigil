@@ -39,6 +39,8 @@ pub struct Inputs {
     pub containers: Vec<crate::collect::containers::Container>,
     pub units: Vec<crate::collect::services::Unit>,
     pub events: Vec<crate::collect::kmsg::KEvent>,
+    /// What changed on this machine, newest first (the Timeline view's list).
+    pub timeline: Vec<crate::collect::timeline::Event>,
 }
 
 // ───────────────────────────── data model ─────────────────────────────
@@ -64,6 +66,9 @@ pub struct Report {
     pub containers: Vec<ContainerR>,
     pub services: Vec<ServiceR>,
     pub kernel_events: Vec<EventR>,
+    /// Packages, services, configuration, logins and sudo, boots: the last
+    /// seven days, newest first.
+    pub recent_changes: Vec<ChangeR>,
     pub temperatures: Vec<Temperature>,
     /// Set by `vigil report --diff <earlier.json>`.
     pub changes: Option<Changes>,
@@ -268,6 +273,18 @@ pub struct ServiceR {
     pub state: String,
     pub restarts: u64,
     pub description: String,
+}
+
+#[derive(Serialize)]
+pub struct ChangeR {
+    pub when_utc: String,
+    /// package, service, config, sudo, login, kernel or boot.
+    pub kind: &'static str,
+    /// info, warn or bad.
+    pub level: &'static str,
+    pub what: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub detail: String,
 }
 
 #[derive(Serialize)]
@@ -823,6 +840,28 @@ pub fn build(
             .take(20)
             .map(|e| EventR { when_utc: utc_timestamp(e.at), kind: e.kind, message: e.text.clone() })
             .collect(),
+        recent_changes: {
+            use crate::collect::timeline::Level;
+            let week_ago = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) - 7 * 86_400;
+            inputs
+                .timeline
+                .iter()
+                // The kernel events have their own section.
+                .filter(|e| e.at >= week_ago && e.kind != "kernel")
+                .take(60)
+                .map(|e| ChangeR {
+                    when_utc: utc_timestamp(UNIX_EPOCH + Duration::from_secs(e.at.max(0) as u64)),
+                    kind: e.kind,
+                    level: match e.level {
+                        Level::Info => "info",
+                        Level::Warn => "warn",
+                        Level::Bad => "bad",
+                    },
+                    what: e.text.clone(),
+                    detail: e.detail.clone(),
+                })
+                .collect()
+        },
         temperatures: s
             .temps
             .iter()
@@ -975,6 +1014,25 @@ pub fn to_markdown(r: &Report) -> String {
             let _ = writeln!(o, "- **What it means:** {}", f.detail);
             let _ = writeln!(o, "- **Recommended action:** {}\n", f.action);
         }
+    }
+
+    // ── What changed
+    if !r.recent_changes.is_empty() {
+        let _ = writeln!(o, "## Recent changes\n");
+        let _ = writeln!(o, "The last seven days, newest first: packages, services, configuration, logins and sudo, boots.\n");
+        let _ = writeln!(o, "| When | Kind | What |\n|---|---|---|");
+        for c in r.recent_changes.iter().take(30) {
+            let mark = match c.level {
+                "bad" => "🔴 ",
+                "warn" => "🟠 ",
+                _ => "",
+            };
+            let _ = writeln!(o, "| {} | {} | {mark}{} |", c.when_utc, c.kind, md(&crate::util::truncate(&c.what, 160)));
+        }
+        if r.recent_changes.len() > 30 {
+            let _ = writeln!(o, "\n{} more in the JSON report and in the Timeline view (`A`).", r.recent_changes.len() - 30);
+        }
+        o.push('\n');
     }
 
     // ── Processes
@@ -1256,6 +1314,7 @@ pub fn run_cli(opts: Options, alerts: &Alerts) -> std::io::Result<i32> {
         containers: ctr.collect().unwrap_or_default(),
         units: crate::collect::services::collect_once(),
         events: crate::collect::kmsg::read_existing(),
+        timeline: crate::collect::timeline::collect_once().0,
         ..Default::default()
     };
     let (sockets, err) = match res {
@@ -1321,21 +1380,7 @@ pub fn write_from_tui(
 
 /// (year, month, day, hour, minute, second) in UTC, without a date crate.
 fn civil(t: SystemTime) -> (i64, u32, u32, u32, u32, u32) {
-    let secs = t.duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    let days = secs.div_euclid(86_400);
-    let sod = secs.rem_euclid(86_400) as u32;
-    // Howard Hinnant's days-to-civil algorithm.
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let y = if m <= 2 { y + 1 } else { y };
-    (y, m, d, sod / 3600, (sod % 3600) / 60, sod % 60)
+    crate::util::civil_from_secs(t.duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0))
 }
 
 pub fn utc_timestamp(t: SystemTime) -> String {

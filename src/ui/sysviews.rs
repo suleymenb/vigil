@@ -392,3 +392,87 @@ pub fn users(f: &mut Frame, app: &mut App, area: Rect) {
         acc_area,
     );
 }
+
+/// "What changed?": packages, services, configuration, logins, sudo, kernel
+/// events and boots in one list, newest first, with the selected event in
+/// full below it.
+pub fn timeline(f: &mut Frame, app: &mut App, area: Rect) {
+    use crate::collect::timeline::Level;
+    let (events, rows) = app.timeline_rows();
+    let (total, updated, took, notes) = match app.net.timeline.try_lock() {
+        Ok(s) => (s.events.len(), s.updated, s.took, s.notes.clone()),
+        Err(_) => (events.len(), None, std::time::Duration::ZERO, Vec::new()),
+    };
+    let [list, detail] = Layout::vertical([Constraint::Min(5), Constraint::Length(7.min(area.height / 3))]).areas(area);
+    let n = rows.len();
+    let (off, h) = window(&mut app.timeline_state, n, list);
+    app.hits.table = Some((list, off));
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let kind_color = |k: &str| match k {
+        "package" => theme::purple(),
+        "service" => theme::teal(),
+        "config" => theme::orange(),
+        "sudo" => theme::pink(),
+        "login" => theme::cyan(),
+        "kernel" => theme::red(),
+        _ => theme::blue(),
+    };
+    let level_color = |l: Level| match l {
+        Level::Bad => theme::red(),
+        Level::Warn => theme::yellow(),
+        Level::Info => theme::fg(),
+    };
+    let table_rows: Vec<Row> = rows[off.min(n)..(off + h).min(n)]
+        .iter()
+        .filter_map(|i| events.get(*i))
+        .map(|e| {
+            Row::new(vec![
+                num(crate::util::fmt_ago(now - e.at), Style::new().fg(theme::muted())),
+                Cell::from(crate::util::fmt_local(e.at)).style(Style::new().fg(theme::dim())),
+                Cell::from(e.kind).style(Style::new().fg(kind_color(e.kind)).bold()),
+                Cell::from(e.text.clone()).style(Style::new().fg(level_color(e.level))),
+            ])
+        })
+        .collect();
+    let days = match app.timeline_days {
+        1 => "last 24 hours".to_string(),
+        d => format!("last {d} days"),
+    };
+    let showing = app.timeline_kind.map_or(String::new(), |k| format!(" · {k} only"));
+    let filter = if app.timeline_filter.is_empty() { String::new() } else { format!(" · filter \"{}\"", app.timeline_filter) };
+    let mut block = panel(format!("what changed · {days}{showing}{filter} ({n} of {total})"), theme::blue());
+    let status = match (updated, notes.first()) {
+        (None, _) => " reading package logs, systemd, /etc, the journal and the kernel log… ".to_string(),
+        (Some(_), Some(note)) => format!(" {note} "),
+        (Some(t), None) => format!(" read {} ago in {:.0?} ", crate::util::fmt_ago(t.elapsed().as_secs() as i64), took),
+    };
+    block = block.title_bottom(Line::styled(status, Style::new().fg(theme::dim())));
+    if n == 0 {
+        let msg = if updated.is_none() { "" } else if total == 0 { " nothing recorded: see the note below" } else { " nothing in this window: w looks further back, s shows every kind, Esc clears the filter" };
+        f.render_widget(Paragraph::new(Line::styled(msg, Style::new().fg(theme::muted()))).block(block), list);
+    } else {
+        let t = Table::new(table_rows, [Constraint::Length(4), Constraint::Length(12), Constraint::Length(8), Constraint::Min(20)])
+            .column_spacing(2)
+            .header(header(&["AGO", "WHEN", "KIND", "WHAT"]))
+            .block(block)
+            .row_highlight_style(sel_style())
+            .highlight_symbol(theme::glyphs().select);
+        f.render_stateful_widget(t, list, &mut local_state(&app.timeline_state, off));
+        scrollbar(f, list, n, &app.timeline_state);
+    }
+
+    // The selected event in full: long package lists and commands don't fit on a row.
+    let selected = app.timeline_state.selected().and_then(|i| rows.get(i)).and_then(|i| events.get(*i));
+    let mut lines: Vec<Line> = Vec::new();
+    if let Some(e) = selected {
+        lines.push(Line::from(vec![
+            Span::styled(format!(" {} ", e.kind), Style::new().fg(theme::header_bg()).bg(kind_color(e.kind)).bold()),
+            Span::styled(format!("  {}  ({} ago)", crate::util::fmt_local(e.at), crate::util::fmt_ago(now - e.at)), Style::new().fg(theme::muted())),
+        ]));
+        lines.push(Line::styled(format!(" {}", e.text), Style::new().fg(level_color(e.level))));
+        for d in e.detail.lines() {
+            lines.push(Line::styled(format!("   {d}"), Style::new().fg(theme::muted())));
+        }
+    }
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(frame()), detail);
+}

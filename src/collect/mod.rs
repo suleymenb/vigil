@@ -23,6 +23,7 @@ pub mod services;
 pub mod sessions;
 pub mod sockdiag;
 pub mod system;
+pub mod timeline;
 pub mod trace;
 pub mod wifi;
 pub mod windows;

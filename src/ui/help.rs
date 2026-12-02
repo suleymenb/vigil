@@ -28,7 +28,7 @@ pub static SECTIONS: &[Section] = &[
         title: "Move around",
         tab: None,
         rows: &[
-            ("1-9 0 S U W", "jump to a view: the number or letter shown in the tab bar"),
+            ("1-9 0 S U A W", "jump to a view: the number or letter shown in the tab bar"),
             ("← → · Tab", "previous / next view (also H and L, Shift-Tab)"),
             ("↑ ↓ · j k", "move the selection"),
             ("PgUp PgDn", "move a page"),
@@ -127,6 +127,16 @@ pub static SECTIONS: &[Section] = &[
         title: "System",
         tab: Some(Tab::System),
         rows: &[("e", "switch between services and kernel events"), ("Enter · l", "load the journal of the selected service")],
+    },
+    Section {
+        title: "Timeline",
+        tab: Some(Tab::Timeline),
+        rows: &[
+            ("s", "one kind at a time: package, service, config, sudo, login, kernel, boot"),
+            ("w", "look back 1, 7 or 30 days"),
+            ("r", "read the sources again now"),
+            ("/", "filter by text: a package, a user, a path"),
+        ],
     },
     Section {
         title: "Troubleshoot",
@@ -428,7 +438,7 @@ mod tests {
         assert_eq!((first[0].0.title, first[0].1), ("Sockets", true));
         assert_eq!(first.len(), SECTIONS.len());
         assert!(!ordered(Tab::Overview)[0].1);
-        for tab in [Tab::Processes, Tab::Network, Tab::Sockets, Tab::Files, Tab::Probes, Tab::Firewall, Tab::System, Tab::Troubleshoot] {
+        for tab in [Tab::Processes, Tab::Network, Tab::Sockets, Tab::Files, Tab::Probes, Tab::Firewall, Tab::System, Tab::Timeline, Tab::Troubleshoot] {
             assert!(SECTIONS.iter().any(|s| s.tab == Some(tab)), "{tab:?}");
         }
     }

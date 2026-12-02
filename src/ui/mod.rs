@@ -54,6 +54,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Tab::Containers => sysviews::containers(f, app, body),
         Tab::System => sysviews::system(f, app, body),
         Tab::Users => sysviews::users(f, app, body),
+        Tab::Timeline => sysviews::timeline(f, app, body),
         Tab::Troubleshoot => troubleshoot::draw(f, app, body),
     }
     }
@@ -273,6 +274,7 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str)> {
         Tab::Containers => vec![("↑↓", "select")],
         Tab::System => vec![("e", theme::sym("units ⇄ kernel events", "units / kernel events")), (theme::enter(), "reload journal")],
         Tab::Users => vec![("↑↓", "select")],
+        Tab::Timeline => vec![("s", "kind"), ("w", "1 / 7 / 30 days"), ("r", "read again"), ("/", "filter")],
         Tab::Troubleshoot => vec![("d", "doctor"), ("c", "calc"), ("m", "mtu"), ("n", "dns"), ("r", "reach"), ("e", "trace"), ("s", "snmp"), ("l", "syslog"), ("o", "dhcp"), ("w", "wifi"), ("p", "perf"), ("t", "capture"), ("x", "stop")],
         Tab::Firewall => vec![("z", "hide zero"), ("s", "sort by rate")],
         Tab::Files => vec![(theme::enter(), "who uses this"), ("p", "proc files"), ("r", "rerun"), ("x", "signal")],
@@ -294,6 +296,8 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
             let val = match app.tab {
                 Tab::Processes => &app.proc_filter,
                 Tab::Sockets => &app.sock_filter,
+                Tab::Firewall => &app.fw_filter,
+                Tab::Timeline => &app.timeline_filter,
                 _ => &app.files_filter,
             };
             Line::from(vec![
@@ -641,6 +645,20 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1500));
         app.tick();
         app.proc_tree = true;
+        // The timeline of this machine, plus one event of every kind and level.
+        {
+            use crate::collect::timeline::{collect, Event, Level, KINDS};
+            let (mut events, notes) = collect(&[]);
+            let now = events.first().map_or(1_795_774_501, |e| e.at);
+            for (i, kind) in KINDS.iter().enumerate() {
+                let level = [Level::Info, Level::Warn, Level::Bad][i % 3];
+                events.insert(0, Event { at: now - i as i64 * 600, kind, level, text: format!("example {kind} event with a long description that does not fit on one row of a narrow terminal window"), detail: "first detail line\nsecond detail line".into() });
+            }
+            let mut st = app.net.timeline.lock().unwrap();
+            st.events = Arc::new(events);
+            st.notes = notes;
+            st.updated = Some(std::time::Instant::now());
+        }
 
         let dir = std::env::var("VIGIL_SNAP_DIR").ok();
         for (w, h) in [(180u16, 50u16), (100, 30), (60, 15), (20, 6)] {
@@ -779,7 +797,7 @@ mod tests {
         let mut app = App::new(Sampler::new(), sockets, files, Duration::from_secs(1), Tab::Users, cfg, crate::app::NetHandles::idle());
         app.tick();
         assert!(app.alerts().len() >= 2);
-        for width in [200u16, 160, 120, 100, 80] {
+        for width in [200u16, 170, 120, 100, 80] {
             let mut term = Terminal::new(TestBackend::new(width, 20)).unwrap();
             term.draw(|f| super::draw(f, &mut app)).unwrap();
             let screen = dump(&term);
@@ -788,8 +806,9 @@ mod tests {
             if std::env::var_os("VIGIL_SHOW_TABROW").is_some() {
                 eprintln!("{width:>3} |{}|\n    |{}|", row.trim_end(), alerts.trim_end());
             }
-            // Alerts live on their own row, so on a wide screen every tab keeps its name.
-            if width >= 160 {
+            // Alerts live on their own row, so on a wide screen every tab keeps its name
+            // (fourteen tabs with their names need 169 columns).
+            if width >= 170 {
                 assert!(row.contains("Troubleshoot") && row.contains("Overview"), "width {width}: {row:?}");
             }
             assert!(alerts.contains("MEM") || alerts.contains('+'), "width {width}: no badges in {alerts:?}");

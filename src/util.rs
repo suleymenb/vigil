@@ -160,6 +160,94 @@ pub fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
+/// (year, month, day, hour, minute, second) of Unix seconds, in UTC.
+pub fn civil_from_secs(secs: i64) -> (i64, u32, u32, u32, u32, u32) {
+    let days = secs.div_euclid(86_400);
+    let sod = secs.rem_euclid(86_400) as u32;
+    // Howard Hinnant's days-to-civil algorithm.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m, d, sod / 3600, (sod % 3600) / 60, sod % 60)
+}
+
+pub const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/// Unix seconds from a timestamp as logs write it: `2026-11-27 10:15:01`,
+/// `2026-11-27T10:15:01.123+01:00`, `…+0100`, `…Z`. Without a zone it is
+/// local time, `local_offset` seconds east of UTC.
+pub fn parse_timestamp(s: &str, local_offset: i64) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || !(b[10] == b' ' || b[10] == b'T') || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let n = |a: usize, z: usize| s.get(a..z)?.parse::<i64>().ok();
+    let (y, mo, d, h, mi, sec) = (n(0, 4)?, n(5, 7)?, n(8, 10)?, n(11, 13)?, n(14, 16)?, n(17, 19)?);
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || sec > 60 {
+        return None;
+    }
+    let utc = days_from_civil(y, mo as u32, d as u32) * 86_400 + h * 3600 + mi * 60 + sec;
+    // Skip fractional seconds, then read the zone.
+    let mut rest = &s[19..];
+    if let Some(frac) = rest.strip_prefix('.').or_else(|| rest.strip_prefix(',')) {
+        rest = frac.trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    let offset = match rest.as_bytes().first() {
+        Some(b'Z') => 0,
+        Some(sign @ (b'+' | b'-')) => {
+            let digits: String = rest[1..].chars().take(5).filter(|c| c.is_ascii_digit()).collect();
+            if digits.len() < 4 {
+                return None;
+            }
+            let secs = digits[..2].parse::<i64>().ok()? * 3600 + digits[2..4].parse::<i64>().ok()? * 60;
+            if *sign == b'-' {
+                -secs
+            } else {
+                secs
+            }
+        }
+        _ => local_offset,
+    };
+    Some(utc - offset)
+}
+
+/// Unix seconds from a classic syslog stamp, `Nov 27 10:15:01` (local time,
+/// no year: the most recent such date that is not after `now`).
+pub fn parse_syslog_stamp(s: &str, now: i64, local_offset: i64) -> Option<i64> {
+    let mut f = s.split_whitespace();
+    let mon = MONTHS.iter().position(|m| Some(*m) == s.get(..3))? as u32 + 1;
+    let _ = f.next();
+    let day: u32 = f.next()?.parse().ok()?;
+    let mut t = f.next()?.split(':').map(|x| x.parse::<i64>().ok());
+    let (h, mi, sec) = (t.next()??, t.next()??, t.next()??);
+    let year = civil_from_secs(now + local_offset).0;
+    let at = |y: i64| days_from_civil(y, mon, day) * 86_400 + h * 3600 + mi * 60 + sec - local_offset;
+    Some(if at(year) > now + 86_400 { at(year - 1) } else { at(year) })
+}
+
+/// `Nov 27 10:15` in local time.
+pub fn fmt_local(secs: i64) -> String {
+    let (_, mo, d, h, mi, _) = civil_from_secs(secs + utc_offset_secs());
+    format!("{} {d:>2} {h:02}:{mi:02}", MONTHS[(mo as usize).clamp(1, 12) - 1])
+}
+
+/// How long ago, in the largest unit: `45s`, `12m`, `3h`, `2d`.
+pub fn fmt_ago(secs: i64) -> String {
+    match secs.max(0) {
+        s if s < 60 => format!("{s}s"),
+        s if s < 3600 => format!("{}m", s / 60),
+        s if s < 172_800 => format!("{}h", s / 3600),
+        s => format!("{}d", s / 86_400),
+    }
+}
+
 /// Parse an OpenSSL-style date `Jan 27 23:59:59 2027 GMT` to Unix seconds.
 pub fn parse_cert_date(s: &str) -> Option<i64> {
     let f: Vec<&str> = s.split_whitespace().collect();
@@ -357,6 +445,49 @@ impl<T: Clone + Send + 'static> Poller<T> {
     pub fn latest(&self, seen: u64) -> Option<(std::time::Instant, u64, T)> {
         let s = self.slot.lock().ok()?;
         s.as_ref().filter(|(_, seq, _)| *seq > seen).cloned()
+    }
+}
+
+#[cfg(test)]
+mod time_tests {
+    use super::*;
+
+    // 2026-11-27 10:15:01 UTC
+    const T: i64 = 1_795_774_501;
+
+    #[test]
+    fn timestamps_as_logs_write_them() {
+        assert_eq!(parse_timestamp("2026-11-27 10:15:01", 0), Some(T));
+        assert_eq!(parse_timestamp("2026-11-27 10:15:01 upgrade openssl", 3600), Some(T - 3600), "no zone: local time");
+        assert_eq!(parse_timestamp("2026-11-27T10:15:01Z", 3600), Some(T));
+        assert_eq!(parse_timestamp("2026-11-27T11:15:01+0100 host", 0), Some(T));
+        assert_eq!(parse_timestamp("2026-11-27T11:15:01.123456+01:00 host", 0), Some(T));
+        assert_eq!(parse_timestamp("2026-11-27T05:15:01-05:00", 0), Some(T));
+        for bad in ["", "2026-11-27", "2026-13-27 10:15:01", "Nov 27 10:15:01", "2026-11-27 25:00:00", "2026-11-27T10:15:01+1"] {
+            assert_eq!(parse_timestamp(bad, 0), None, "{bad}");
+        }
+        assert_eq!(civil_from_secs(T), (2026, 11, 27, 10, 15, 1));
+        assert_eq!(civil_from_secs(0), (1970, 1, 1, 0, 0, 0));
+        assert_eq!(civil_from_secs(951_782_400), (2000, 2, 29, 0, 0, 0));
+    }
+
+    #[test]
+    fn syslog_stamps_have_no_year() {
+        assert_eq!(parse_syslog_stamp("Nov 27 10:15:01 host sshd", T + 60, 0), Some(T));
+        assert_eq!(parse_syslog_stamp("Nov  7 10:15:01 host", T, 0), Some(T - 20 * 86_400));
+        // In January, a December line is last year's.
+        let jan = T + 40 * 86_400;
+        assert_eq!(parse_syslog_stamp("Dec 31 23:59:59 host", jan, 0), Some(days_from_civil(2026, 12, 31) * 86_400 + 86_399));
+        assert_eq!(parse_syslog_stamp("Nov 27 11:15:01 host", T, 3600), Some(T), "local time east of UTC");
+        assert_eq!(parse_syslog_stamp("2026-11-27 10:15:01", T, 0), None);
+        assert_eq!(parse_syslog_stamp("Nov xx 10:15:01", T, 0), None);
+    }
+
+    #[test]
+    fn ages() {
+        assert_eq!([fmt_ago(-5), fmt_ago(45), fmt_ago(60), fmt_ago(3599), fmt_ago(3600), fmt_ago(47 * 3600), fmt_ago(48 * 3600), fmt_ago(30 * 86_400)], ["0s", "45s", "1m", "59m", "1h", "47h", "2d", "30d"]);
+        let s = fmt_local(T);
+        assert!(s.starts_with("Nov 2") && s.len() == 12 && s.as_bytes()[9] == b':', "{s}");
     }
 }
 
