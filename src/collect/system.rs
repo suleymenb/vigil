@@ -27,6 +27,37 @@ use crate::util::{History, MiniHist};
 
 pub const HISTORY: usize = 600;
 
+/// Where CPU time went, as shares of all CPU time over the last second
+/// (Linux). `iowait` is idle time with disk I/O pending; `steal` is time the
+/// hypervisor gave to other guests.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CpuSplit {
+    pub user: f64,
+    pub system: f64,
+    pub iowait: f64,
+    pub steal: f64,
+    pub irq: f64,
+}
+
+/// The summary line of /proc/stat: user nice system idle iowait irq softirq steal.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn parse_cpu_line(text: &str) -> Option<[u64; 8]> {
+    let mut f = text.lines().next()?.strip_prefix("cpu ")?.split_whitespace().map(|v| v.parse::<u64>().ok());
+    let mut out = [0u64; 8];
+    for o in &mut out {
+        *o = f.next()??;
+    }
+    Some(out)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn cpu_split(prev: &[u64; 8], cur: &[u64; 8]) -> Option<CpuSplit> {
+    let d: Vec<f64> = (0..8).map(|i| cur[i].saturating_sub(prev[i]) as f64).collect();
+    let total: f64 = d.iter().sum();
+    let pct = |v: f64| v / total * 100.0;
+    (total > 0.0).then(|| CpuSplit { user: pct(d[0] + d[1]), system: pct(d[2]), iowait: pct(d[4]), irq: pct(d[5] + d[6]), steal: pct(d[7]) })
+}
+
 #[derive(Clone, Debug)]
 pub struct ProcInfo {
     pub pid: u32,
@@ -475,6 +506,10 @@ pub struct Sampler {
     pub uptime: u64,
     /// Linux pressure stall info, `some avg10` % for [cpu, memory, io].
     pub psi: Option<[f64; 3]>,
+    pub cpu_split: Option<CpuSplit>,
+    /// Sampler clock and counters of the previous /proc/stat read.
+    #[cfg(target_os = "linux")]
+    cpu_raw: Option<(f64, [u64; 8])>,
 }
 
 /// Parse `some avg10=1.23 avg60=… total=…` from /proc/pressure/*.
@@ -616,6 +651,9 @@ impl Sampler {
             load: (0.0, 0.0, 0.0),
             uptime: 0,
             psi: None,
+            cpu_split: None,
+            #[cfg(target_os = "linux")]
+            cpu_raw: None,
         };
         // CPU usage needs two samples with a gap between them.
         std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
@@ -696,6 +734,19 @@ impl Sampler {
             }
         }
         self.cpu_freq = self.sys.cpus().first().map(|c| c.frequency()).unwrap_or(0);
+        // User / system / iowait / steal, over about a second.
+        #[cfg(target_os = "linux")]
+        if self.cpu_raw.is_none_or(|(t, _)| self.clock - t >= 0.9) {
+            use std::io::Read;
+            let mut head = [0u8; 256];
+            let n = std::fs::File::open("/proc/stat").and_then(|mut f| f.read(&mut head)).unwrap_or(0);
+            if let Some(cur) = parse_cpu_line(&String::from_utf8_lossy(&head[..n])) {
+                if let Some((_, prev)) = self.cpu_raw {
+                    self.cpu_split = cpu_split(&prev, &cur);
+                }
+                self.cpu_raw = Some((self.clock, cur));
+            }
+        }
 
         self.mem_total = self.sys.total_memory();
         self.mem_avail = self.sys.available_memory();
@@ -1272,6 +1323,18 @@ mod tests {
         assert!(!s.ifaces.is_empty());
         assert!(s.ifaces.iter().all(|i| i.rx_rate >= 0.0 && i.rx_rate < 1e12), "{:?}", s.ifaces);
         assert!(s.mem_total > 0 && s.ncores() > 0);
+    }
+
+    #[test]
+    fn cpu_time_split() {
+        let a = parse_cpu_line("cpu  1000 0 500 8000 100 10 20 5 0 0\ncpu0 500 0 250 4000 50 5 10 2 0 0\n").unwrap();
+        assert_eq!(a, [1000, 0, 500, 8000, 100, 10, 20, 5]);
+        // In the next second: 100 jiffies in total, 40 waiting for I/O, 10 stolen.
+        let b = [1020, 5, 510, 8010, 140, 12, 23, 15];
+        let s = cpu_split(&a, &b).unwrap();
+        assert_eq!((s.user, s.system, s.iowait, s.irq, s.steal), (25.0, 10.0, 40.0, 5.0, 10.0));
+        assert_eq!(cpu_split(&a, &a), None, "no time passed");
+        assert!(parse_cpu_line("cpu0 1 2 3 4 5 6 7 8\n").is_none() && parse_cpu_line("cpu  1 2 3\n").is_none());
     }
 
     #[test]

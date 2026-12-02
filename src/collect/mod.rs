@@ -3,6 +3,7 @@ pub mod containers;
 pub mod diskio;
 pub mod docker;
 pub mod firewall;
+pub mod hostcheck;
 pub mod ipinfo;
 pub mod kernelnet;
 pub mod kmsg;

@@ -18,6 +18,7 @@ use crate::collect::kmsg::{self, KmsgStore};
 use crate::collect::l2::{self, L2Store};
 use crate::collect::limits::{self, Limits};
 use crate::collect::services::{self, ServiceStore};
+use crate::collect::hostcheck::{self, HostCheck};
 use crate::collect::sessions::{self, SessionStore};
 use crate::collect::timeline::{self, TimelineStore};
 use crate::collect::system::DeepInfo;
@@ -307,7 +308,8 @@ pub fn key_map(keys: &std::collections::BTreeMap<String, String>) -> (HashMap<(K
 
 /// The explain-mode key for a health badge's text ("MEM 96%" → "MEM").
 pub fn badge_key(text: &str) -> &'static str {
-    const PREFIXES: [&str; 23] = [
+    const PREFIXES: [&str; 31] = [
+        "SOFTNET DROPS", "READONLY", "IOWAIT", "STEAL", "SMART", "BOND", "RAID", "NFS",
         "GATEWAY MAC CHANGED", "EPHEMERAL PORTS", "NEEDS RESTART", "FAILED UNITS", "LISTEN DROPS", "UDP DROPS", "SSH FAILS", "CLOSE_WAIT",
         "TIME_WAIT", "CONNTRACK", "THROTTLED", "RETRANS", "INODES", "FILES", "SWAP", "DISK", "LOAD", "TEMP", "LOSS", "CERT", "HTTP", "MEM", "FDS",
     ];
@@ -371,6 +373,9 @@ pub struct ExtraHealth {
     pub gateway_mac_changes: usize,
     /// (interface, errors per second)
     pub nic_errors: Vec<(String, f64)>,
+    /// Bonds, RAID, read-only filesystems, SMART, NFS: (badge word, subject, description).
+    pub host_problems: Vec<(&'static str, String, String)>,
+    pub softnet_drops: f64,
 }
 
 impl ExtraHealth {
@@ -538,6 +543,29 @@ pub fn compute_alerts(
             }
         }
     }
+    if let Some(c) = s.cpu_split {
+        if a.iowait_pct > 0.0 && c.iowait >= a.iowait_pct {
+            out.push((format!("IOWAIT {:.0}%", c.iowait), theme::orange()));
+        }
+        if a.steal_pct > 0.0 && c.steal >= a.steal_pct {
+            out.push((format!("STEAL {:.0}%", c.steal), theme::orange()));
+        }
+    }
+    if a.host_checks {
+        // One badge per subject, however many things are wrong with it.
+        let mut seen: Vec<(&str, &str)> = Vec::new();
+        for (word, subject, text) in &x.host_problems {
+            if seen.contains(&(*word, subject.as_str())) {
+                continue;
+            }
+            seen.push((word, subject));
+            let urgent = matches!(*word, "RAID" | "READONLY" | "SMART") || text.contains("not answering") || text.contains("itself is down");
+            out.push((format!("{word} {subject}"), if urgent { theme::red() } else { theme::orange() }));
+        }
+    }
+    if a.softnet_drops_per_s > 0.0 && x.softnet_drops >= a.softnet_drops_per_s {
+        out.push((format!("SOFTNET DROPS {:.0}/s", x.softnet_drops), theme::orange()));
+    }
     if let (Some(p), true) = (s.psi, a.psi_pct > 0.0) {
         for (name, v) in ["cpu", "mem", "io"].iter().zip(p) {
             if v >= a.psi_pct {
@@ -604,6 +632,7 @@ pub struct NetHandles {
     pub trace: Arc<Mutex<TraceStore>>,
     pub sessions: Arc<Mutex<SessionStore>>,
     pub sessions_active: Arc<AtomicBool>,
+    pub hostcheck: Arc<Mutex<HostCheck>>,
     pub timeline: Arc<Mutex<TimelineStore>>,
     pub timeline_active: Arc<AtomicBool>,
     pub timeline_refresh: Arc<AtomicBool>,
@@ -634,6 +663,7 @@ impl NetHandles {
             trace: Arc::default(),
             sessions: Arc::default(),
             sessions_active: Arc::default(),
+            hostcheck: Arc::default(),
             timeline: Arc::default(),
             timeline_active: Arc::default(),
             timeline_refresh: Arc::default(),
@@ -668,6 +698,7 @@ impl NetHandles {
         containers::spawn_worker(h.containers.clone(), h.containers_active.clone());
         services::spawn_worker(h.services.clone(), h.services_active.clone());
         sessions::spawn_worker(h.sessions.clone(), h.sessions_active.clone());
+        hostcheck::spawn_worker(h.hostcheck.clone());
         timeline::spawn_worker(h.timeline.clone(), h.timeline_active.clone(), h.timeline_refresh.clone(), h.kmsg.clone());
         l2::spawn_worker(h.l2.clone(), h.netinfo.clone(), h.l2_active.clone());
         crate::collect::procbw::spawn_worker(h.procbw.clone(), h.procbw_active.clone());
@@ -981,6 +1012,10 @@ impl App {
         if let Ok(ss) = self.net.sessions.try_lock() {
             x.ssh_failures = ss.failed_total;
         }
+        if let Ok(h) = self.net.hostcheck.try_lock() {
+            x.host_problems = h.problems();
+            x.softnet_drops = h.softnet_drops_per_s;
+        }
         if let Ok(l) = self.net.l2.try_lock() {
             x.gateway_mac_changes = l.gateway_changes();
             x.nic_errors = l.err_rate.iter().filter(|(n, r)| **r > 0.0 && l2::is_physical(n)).map(|(n, r)| (n.clone(), *r)).collect();
@@ -1064,6 +1099,11 @@ impl App {
         if let Ok(k) = self.net.kmsg.lock() {
             inputs.events = k.events.iter().cloned().collect();
         }
+        if let Ok(h) = self.net.hostcheck.lock() {
+            inputs.health.host_problems = h.problems();
+            inputs.health.softnet_drops = h.softnet_drops_per_s;
+            inputs.hostcheck = Some(h.clone());
+        }
         // The Timeline view's list when it has been opened; read now otherwise.
         let seen = self.net.timeline.lock().ok().filter(|t| t.updated.is_some()).map(|t| t.events.as_ref().clone());
         inputs.timeline = seen.unwrap_or_else(|| timeline::collect_once().0);
@@ -1101,6 +1141,7 @@ impl App {
         let pr = if self.tab == Tab::Probes { v(self.net.probes.try_lock().ok().map(|s| s.version)) } else { 0 };
         let fw = if self.tab == Tab::Firewall { v(self.net.fw.try_lock().ok().map(|s| s.version)) } else { 0 };
         let cap = v(self.net.capture.try_lock().ok().map(|s| s.version));
+        let hc = if matches!(self.tab, Tab::Storage | Tab::Network) { v(self.net.hostcheck.try_lock().ok().map(|s| s.version)) } else { 0 };
         let ct = if self.tab == Tab::Containers { v(self.net.containers.try_lock().ok().map(|s| s.version)) } else { 0 };
         let sys = if self.tab == Tab::System {
             v(self.net.services.try_lock().ok().map(|s| s.version)) + v(self.net.kmsg.try_lock().ok().map(|s| s.version))
@@ -1125,7 +1166,7 @@ impl App {
             .as_ref()
             .is_some_and(|(_, _, at)| at.elapsed() < Duration::from_secs(4))
             || self.net.capture.try_lock().map(|c| c.running.is_some()).unwrap_or(false);
-        ([sv, fv, self.sampler.slow_version(), ni, pr, fw, cap, ct, sys, tr], status_live)
+        ([sv, fv, self.sampler.slow_version(), ni, pr, fw, cap, ct + hc, sys, tr], status_live)
     }
 
     pub fn warn(&mut self, msg: impl Into<String>) {
@@ -2715,11 +2756,41 @@ mod key_tests {
 
     #[test]
     fn every_badge_has_an_explanation() {
-        for b in ["MEM 96%", "SWAP 60%", "DISK /var 94%", "LOAD 2.1/core", "CLOSE_WAIT 412", "TIME_WAIT 30000", "TEMP 95°C", "RETRANS 3.1%", "LISTEN DROPS 4/s", "UDP DROPS 2/s", "CONNTRACK 91%", "eth0 DROPS 12/s", "LOSS gateway 10.0.0.1 40%", "FDS nginx 95%", "FILES 85%", "EPHEMERAL PORTS 88%", "INODES /var 99%", "nvme0n1 AWAIT 140ms", "sda BUSY 99%", "CERT api 9d", "HTTP api 503", "THROTTLED web 40%", "OOM web", "OOM KILLS 2", "NEEDS RESTART 4", "SSH FAILS 1400/h", "FAILED UNITS 2", "eth0 ERR 3/s", "PSI io 37%", "GATEWAY MAC CHANGED"] {
+        for b in ["MEM 96%", "SWAP 60%", "DISK /var 94%", "LOAD 2.1/core", "CLOSE_WAIT 412", "TIME_WAIT 30000", "TEMP 95°C", "RETRANS 3.1%", "LISTEN DROPS 4/s", "UDP DROPS 2/s", "CONNTRACK 91%", "eth0 DROPS 12/s", "LOSS gateway 10.0.0.1 40%", "FDS nginx 95%", "FILES 85%", "EPHEMERAL PORTS 88%", "INODES /var 99%", "nvme0n1 AWAIT 140ms", "sda BUSY 99%", "CERT api 9d", "HTTP api 503", "THROTTLED web 40%", "OOM web", "OOM KILLS 2", "NEEDS RESTART 4", "SSH FAILS 1400/h", "FAILED UNITS 2", "eth0 ERR 3/s", "PSI io 37%", "GATEWAY MAC CHANGED", "IOWAIT 42%", "STEAL 18%", "BOND bond0", "RAID md1", "READONLY /", "SMART sda", "NFS /mnt/data", "SOFTNET DROPS 12/s"] {
             let k = badge_key(b);
             assert_ne!(k, "healthy", "{b}");
             assert!(crate::explain::lookup(k).is_some(), "{b} → {k} has no entry");
         }
+    }
+
+    /// A degraded bond, a failed array, a read-only root: one badge per
+    /// subject, and every one of them turns into a finding with an action.
+    #[test]
+    fn host_checks_become_badges_and_findings() {
+        let s = Sampler::new();
+        let mut x = ExtraHealth {
+            host_problems: vec![
+                ("BOND", "bond0".into(), "eth1 has no link (1 of 2 members up)".into()),
+                ("BOND", "bond0".into(), "eth1 has link but is outside the active aggregator".into()),
+                ("RAID", "md1".into(), "degraded: 2 of 3 devices".into()),
+                ("READONLY", "/".into(), "ext4 is mounted read-only".into()),
+                ("NFS", "/mnt/data".into(), "filer1:/vol is not answering: requests are waiting".into()),
+                ("NFS", "/mnt/logs".into(), "filer1:/logs: 0 timeouts, 0.4 retransmits/s".into()),
+            ],
+            softnet_drops: 12.0,
+            ..Default::default()
+        };
+        let alerts = Alerts { mem_pct: 0.0, swap_pct: 0.0, disk_pct: 0.0, load_per_core: 0.0, temp_c: 0.0, inode_pct: 0.0, psi_pct: 0.0, ..Alerts::default() };
+        let badges = compute_alerts(&s, &alerts, 0, 0, &x);
+        let texts: Vec<&str> = badges.iter().map(|b| b.0.as_str()).collect();
+        for want in ["BOND bond0", "RAID md1", "READONLY /", "NFS /mnt/data", "NFS /mnt/logs", "SOFTNET DROPS 12/s"] {
+            assert_eq!(texts.iter().filter(|t| **t == want).count(), 1, "{want} in {texts:?}");
+        }
+        let color = |t: &str| badges.iter().find(|b| b.0 == t).unwrap().1;
+        assert_eq!((color("RAID md1"), color("NFS /mnt/data"), color("BOND bond0"), color("NFS /mnt/logs")), (theme::red(), theme::red(), theme::orange(), theme::orange()));
+        // Switched off in [alerts]: no badges.
+        x.softnet_drops = 0.0;
+        assert!(compute_alerts(&s, &Alerts { host_checks: false, ..alerts }, 0, 0, &x).iter().all(|b| !b.0.starts_with("BOND") && !b.0.starts_with("RAID")));
     }
 
     #[test]

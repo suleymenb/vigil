@@ -645,6 +645,27 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1500));
         app.tick();
         app.proc_tree = true;
+        // What breaks silently, with something wrong in every category
+        // (the bond borrows the name of a real interface so the Network view shows it).
+        {
+            use crate::collect::hostcheck::{parse_bond, parse_mdstat, NfsMount, SmartDisk};
+            let iface = app.sampler.ifaces.first().map_or("bond0".to_string(), |i| i.name.clone());
+            let mut h = app.net.hostcheck.lock().unwrap();
+            h.bonds = vec![parse_bond(&iface, "Bonding Mode: IEEE 802.3ad Dynamic link aggregation\nMII Status: up\nActive Aggregator Info:\n\tAggregator ID: 1\n\tPartner Mac Address: 00:11:22:33:44:55\n\nSlave Interface: eth0\nMII Status: up\nSpeed: 10000 Mbps\nLink Failure Count: 0\nAggregator ID: 1\n\nSlave Interface: eth1\nMII Status: down\nSpeed: Unknown\nLink Failure Count: 4\nAggregator ID: 2\n")];
+            h.raids = parse_mdstat("md0 : active raid1 sdb1[1] sda1[0]\n      1046528 blocks super 1.2 [2/2] [UU]\nmd1 : active raid5 sdd1[3](F) sdc1[1] sdb1[0]\n      2093056 blocks [3/2] [UU_]\n      [==>...]  recovery = 12.6% (1/2) finish=1.2min speed=1K/sec\n");
+            h.readonly = vec![("/".into(), "ext4".into())];
+            h.zfs = vec![("tank".into(), "DEGRADED".into())];
+            h.smart = vec![
+                SmartDisk { dev: "sda".into(), model: "Samsung SSD 870 EVO 1TB".into(), passed: Some(true), temp_c: Some(34), ..Default::default() },
+                SmartDisk { dev: "nvme0n1".into(), model: "WD SN850".into(), passed: Some(true), temp_c: Some(51), notes: vec!["wear 93%".into()], problem: Some("wearing out: wear 93%".into()) },
+            ];
+            h.nfs = vec![
+                NfsMount { export: "filer1:/vol/data".into(), mount: "/mnt/data".into(), fstype: "nfs4".into(), ops_per_s: 220.0, rtt_ms: 0.8, exe_ms: 1.1, ..Default::default() },
+                NfsMount { export: "filer2:/vol/archive".into(), mount: "/mnt/archive".into(), fstype: "nfs".into(), silent: true, ..Default::default() },
+            ];
+            h.notes = vec!["SMART: needs root".into()];
+            h.version += 1;
+        }
         // The timeline of this machine, plus one event of every kind and level.
         {
             use crate::collect::timeline::{collect, Event, Level, KINDS};

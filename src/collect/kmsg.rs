@@ -58,6 +58,8 @@ pub fn classify(msg: &str, level: u8) -> Option<&'static str> {
         "IO"
     } else if has("ext4-fs error") || has("xfs") && has("error") || has("btrfs") && has("error") || has("remounting filesystem read-only") {
         "FS"
+    } else if has("nfs: server") && (has("not responding") || has("timed out")) {
+        "NFS"
     } else if has("syn flooding") {
         "SYNFLOOD"
     } else if has("nf_conntrack: table full") || has("nf_conntrack: nf_conntrack: table full") {

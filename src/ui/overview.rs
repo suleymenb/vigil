@@ -79,6 +79,18 @@ fn draw_cpu(f: &mut Frame, app: &App, area: Rect) {
     ]);
     let mut l = l;
     l.spans.extend(meter(total, (graph_area.width as usize).saturating_sub(18).min(40)));
+    // Where the time went (Linux): waiting for I/O and stolen by the hypervisor stand out.
+    if let Some(c) = s.cpu_split.filter(|_| graph_area.width >= 96) {
+        let part = |label: &'static str, v: f64, hot: bool| {
+            [
+                Span::styled(format!("  {label} "), Style::new().fg(theme::dim())),
+                Span::styled(format!("{v:.0}%"), Style::new().fg(if hot && v >= 5.0 { theme::heat(v * 3.0) } else { theme::muted() })),
+            ]
+        };
+        for spans in [part("user", c.user, false), part("sys", c.system, false), part("iowait", c.iowait, true), part("steal", c.steal, true), part("irq", c.irq, false)] {
+            l.spans.extend(spans);
+        }
+    }
     f.render_widget(Paragraph::new(l), label);
     let data = s.cpu_total.tail(graph.width as usize);
     f.render_widget(

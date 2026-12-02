@@ -220,6 +220,15 @@ pub struct Alerts {
     pub nic_errors_per_s: f64,
     /// The default gateway's MAC address changed (failover or ARP spoofing).
     pub gateway_mac_change: bool,
+    /// CPU time spent idle with disk I/O pending, percent of all CPU time (Linux).
+    pub iowait_pct: f64,
+    /// CPU time the hypervisor gave to other guests, percent (Linux VMs).
+    pub steal_pct: f64,
+    /// Packets dropped per second because a CPU's backlog queue was full (Linux).
+    pub softnet_drops_per_s: f64,
+    /// Badges for a degraded bond or RAID array, a filesystem the kernel
+    /// remounted read-only, a failing disk, an NFS server that stopped answering.
+    pub host_checks: bool,
 }
 
 impl Default for Config {
@@ -276,6 +285,10 @@ impl Default for Alerts {
             ssh_failures_per_hour: 100,
             nic_errors_per_s: 1.0,
             gateway_mac_change: true,
+            iowait_pct: 30.0,
+            steal_pct: 10.0,
+            softnet_drops_per_s: 1.0,
+            host_checks: true,
         }
     }
 }

@@ -39,6 +39,8 @@ pub struct Inputs {
     pub containers: Vec<crate::collect::containers::Container>,
     pub units: Vec<crate::collect::services::Unit>,
     pub events: Vec<crate::collect::kmsg::KEvent>,
+    /// Bonds, RAID, SMART, NFS and read-only filesystems.
+    pub hostcheck: Option<crate::collect::hostcheck::HostCheck>,
     /// What changed on this machine, newest first (the Timeline view's list).
     pub timeline: Vec<crate::collect::timeline::Event>,
 }
@@ -69,6 +71,9 @@ pub struct Report {
     /// Packages, services, configuration, logins and sudo, boots: the last
     /// seven days, newest first.
     pub recent_changes: Vec<ChangeR>,
+    /// Degraded bonds and RAID arrays, read-only filesystems, failing disks,
+    /// NFS servers that stopped answering.
+    pub host_problems: Vec<HostProblemR>,
     pub temperatures: Vec<Temperature>,
     /// Set by `vigil report --diff <earlier.json>`.
     pub changes: Option<Changes>,
@@ -276,6 +281,14 @@ pub struct ServiceR {
 }
 
 #[derive(Serialize)]
+pub struct HostProblemR {
+    /// BOND, RAID, READONLY, SMART or NFS.
+    pub kind: &'static str,
+    pub subject: String,
+    pub problem: String,
+}
+
+#[derive(Serialize)]
 pub struct ChangeR {
     pub when_utc: String,
     /// package, service, config, sudo, login, kernel or boot.
@@ -327,6 +340,11 @@ pub struct Cpu {
     pub busiest_core: usize,
     pub load: [f64; 3],
     pub load_per_core: f64,
+    /// Shares of all CPU time over the last second (Linux).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub iowait_pct: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steal_pct: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -501,6 +519,14 @@ fn finding_from_alert(text: &str, critical: bool) -> Finding {
         "HTTP" => ("Availability", "An HTTP probe returns a server error.", "Check the service and its upstreams; the System view shows its journal."),
         "THROTTLED" => ("Containers", "A container hits its CPU quota: its threads wait even when the host has idle CPU, which shows up as latency.", "Raise the CPU limit (or remove it and use requests only), or reduce the work in that container."),
         "OOM" => ("Memory", "The kernel killed a process because memory ran out (or a container hit its memory limit).", "Check which process was killed (System view, kernel events) and raise its memory limit or fix its memory use."),
+        "IOWAIT" => ("Storage", "The CPUs sit idle waiting for disk I/O to finish: storage, not CPU, is the bottleneck.", "Storage view: which device is busy (await, util) and which process reads or writes the most. On a VM, slow shared storage looks exactly like this."),
+        "STEAL" => ("CPU", "The hypervisor gave this VM's CPU time to other guests: the host is overcommitted.", "Nothing inside the VM fixes this. Move the VM to a less busy host, or ask for reserved / dedicated CPU; compare with the hypervisor's CPU ready time."),
+        "BOND" => ("Network", "A bonded interface is not whole: it still carries traffic, with less capacity and no redundancy.", "Network view shows which member and why. Check the cable and the switch port; for LACP, that the port is in the same LAG (Junos: show lacp interfaces · Cisco: show etherchannel summary)."),
+        "RAID" => ("Storage", "An array or pool is degraded: one more failure can lose the data.", "Replace the failed device and let it rebuild (mdadm --detail /dev/mdX · zpool status). Check the backups before anything else."),
+        "READONLY" => ("Storage", "The kernel remounted a filesystem read-only after an I/O or metadata error. Everything that writes there fails.", "Read the kernel log for the error (System view, kernel events), check the disk underneath (SMART, the hypervisor's datastore), then fsck from a rescue system. Remounting read-write hides the cause."),
+        "SMART" => ("Storage", "A disk reports that it is failing or wearing out.", "Replace it at the next opportunity; sooner if it is failing or not in a redundant array. smartctl -a /dev/X has the full picture."),
+        "NFS" => ("Storage", "An NFS server is slow or not answering. Processes using the mount hang in state D and cannot be killed.", "Reach the server (ping, vigil reach SERVER 2049), check its load and the network path. Storage view shows the round-trip time and retransmits per mount."),
+        "SOFTNET" => ("Network", "Packets were dropped before any socket saw them, because a CPU could not empty its receive queue in time.", "Raise net.core.netdev_max_backlog and netdev_budget, spread interrupts over cores (RSS, irqbalance); check softirq CPU time."),
         "FAILED" => ("Services", "One or more systemd units are in the failed state.", "`systemctl status <unit>` and the journal (System view) show why; fix and `systemctl restart`."),
         _ if text.contains("AWAIT") => ("Storage", "A disk takes long to complete requests; everything waiting on I/O slows down.", "Check the device's utilisation and queue in the Storage view and which processes write the most."),
         _ if text.contains("BUSY") => ("Storage", "A disk is busy almost all the time.", "Find the heaviest readers/writers (Storage view) or move load to faster storage."),
@@ -698,6 +724,8 @@ pub fn build(
             busiest_core,
             load: [s.load.0, s.load.1, s.load.2],
             load_per_core: s.load.0 / s.ncores().max(1) as f64,
+            iowait_pct: s.cpu_split.map(|c| c.iowait),
+            steal_pct: s.cpu_split.map(|c| c.steal),
         },
         memory: Memory {
             total_bytes: s.mem_total,
@@ -840,6 +868,12 @@ pub fn build(
             .take(20)
             .map(|e| EventR { when_utc: utc_timestamp(e.at), kind: e.kind, message: e.text.clone() })
             .collect(),
+        host_problems: inputs
+            .hostcheck
+            .iter()
+            .flat_map(|h| h.problems())
+            .map(|(kind, subject, problem)| HostProblemR { kind, subject, problem })
+            .collect(),
         recent_changes: {
             use crate::collect::timeline::Level;
             let week_ago = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) - 7 * 86_400;
@@ -945,9 +979,14 @@ pub fn to_markdown(r: &Report) -> String {
     let _ = writeln!(o, "| Area | Measurement | Status |\n|---|---|---|");
     let _ = writeln!(
         o,
-        "| CPU | {:.1} % busy · load {:.2} / {:.2} / {:.2} ({:.2} per core) | {} |",
-        c.total_pct, c.load[0], c.load[1], c.load[2], c.load_per_core,
-        status_cell(has("LOAD"), "🟠 High load")
+        "| CPU | {:.1} % busy{} · load {:.2} / {:.2} / {:.2} ({:.2} per core) | {} |",
+        c.total_pct,
+        match (c.iowait_pct, c.steal_pct) {
+            (Some(io), Some(st)) => format!(" ({io:.0} % waiting for I/O, {st:.0} % stolen)"),
+            _ => String::new(),
+        },
+        c.load[0], c.load[1], c.load[2], c.load_per_core,
+        status_cell(has("LOAD") || has("IOWAIT") || has("STEAL"), "🟠 High load")
     );
     let _ = writeln!(
         o,
@@ -1315,8 +1354,12 @@ pub fn run_cli(opts: Options, alerts: &Alerts) -> std::io::Result<i32> {
         units: crate::collect::services::collect_once(),
         events: crate::collect::kmsg::read_existing(),
         timeline: crate::collect::timeline::collect_once().0,
+        hostcheck: Some(crate::collect::hostcheck::collect_once()),
         ..Default::default()
     };
+    if let Some(h) = &inputs.hostcheck {
+        inputs.health.host_problems = h.problems();
+    }
     let (sockets, err) = match res {
         Ok((e, _)) => (e, None),
         Err(e) => (Vec::new(), Some(e)),

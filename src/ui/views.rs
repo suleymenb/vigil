@@ -318,6 +318,7 @@ pub fn processes(f: &mut Frame, app: &mut App, area: Rect) {
 
 pub fn network(f: &mut Frame, app: &mut App, area: Rect) {
     let ifaces = app.sampler.ifaces.clone();
+    let bonds = app.net.hostcheck.try_lock().map(|h| h.bonds.clone()).unwrap_or_default();
     let h = (ifaces.len() as u16 + 3).min((area.height / 2).max(5));
     let [table_area, bottom] = Layout::vertical([Constraint::Length(h), Constraint::Min(6)]).areas(area);
 
@@ -339,6 +340,10 @@ pub fn network(f: &mut Frame, app: &mut App, area: Rect) {
                 (None, Some(m)) => format!("→{m}"),
                 _ => String::new(),
             };
+            // A bond says how many of its members carry traffic.
+            let bond = bonds.iter().find(|b| b.name == i.name);
+            let kind = bond.map_or(kind, |b| format!("bond {}/{}", b.up_members(), b.members.len()));
+            let kind_color = if bond.is_some_and(|b| !b.problems.is_empty()) { theme::red() } else { theme::purple() };
             let speed = match (i.speed_mbps, &i.duplex) {
                 (Some(s), Some(d)) if s >= 1000 => format!("{}G {}", s / 1000, &d[..1.min(d.len())]),
                 (Some(s), Some(d)) => format!("{s}M {}", &d[..1.min(d.len())]),
@@ -350,7 +355,7 @@ pub fn network(f: &mut Frame, app: &mut App, area: Rect) {
             Row::new(vec![
                 Cell::from(i.name.clone()).style(Style::new().fg(if active { theme::cyan() } else { theme::muted() }).bold()),
                 Cell::from(if oper.is_empty() { "·".into() } else { oper.clone() }).style(Style::new().fg(ocol)),
-                Cell::from(kind).style(Style::new().fg(theme::purple())),
+                Cell::from(kind).style(Style::new().fg(kind_color)),
                 if speed == "·" { none() } else { num(speed, Style::new().fg(theme::fg())) },
                 if i.mtu > 0 {
                     num(i.mtu.to_string(), Style::new().fg(if i.mtu != 1500 { theme::yellow() } else { theme::dim() }))
@@ -422,6 +427,26 @@ pub fn network(f: &mut Frame, app: &mut App, area: Rect) {
             ])
             .right_aligned(),
         );
+        // A bond, or a member of one: its mode, who is up and what is wrong.
+        let bond = bonds.iter().find(|b| b.name == iface.name || b.members.iter().any(|m| m.name == iface.name));
+        let block = match bond {
+            Some(b) => {
+                let mut spans = vec![Span::styled(format!(" {} {} ", b.name, b.mode), Style::new().fg(theme::purple()).bold())];
+                for m in &b.members {
+                    let state = if m.up { format!("{} up {}", m.name, m.speed) } else { format!("{} DOWN", m.name) };
+                    let flaps = if m.failures > 0 { format!(" ({} flaps)", m.failures) } else { String::new() };
+                    spans.push(Span::styled(format!("· {state}{flaps} "), Style::new().fg(if m.up { theme::green() } else { theme::red() })));
+                }
+                if let Some(a) = &b.active {
+                    spans.push(Span::styled(format!("· active {a} "), Style::new().fg(theme::muted())));
+                }
+                if let Some(p) = b.problems.first() {
+                    spans.push(Span::styled(format!("· {p} "), Style::new().fg(theme::red()).bold()));
+                }
+                block.title_bottom(Line::from(spans))
+            }
+            None => block,
+        };
         let inner = block.inner(graphs);
         f.render_widget(block, graphs);
         let [d, u] = Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(inner);
@@ -855,12 +880,71 @@ pub fn files(f: &mut Frame, app: &mut App, area: Rect) {
 
 // ─────────────────────────────── storage ───────────────────────────────
 
+/// RAID arrays, disk health, NFS mounts and filesystems the kernel
+/// remounted read-only: one line each, problems in red.
+fn storage_health(app: &App) -> Vec<Line<'static>> {
+    let Ok(h) = app.net.hostcheck.try_lock() else { return Vec::new() };
+    let label = |s: String| Span::styled(format!(" {:<14} ", crate::util::truncate(&s, 14)), Style::new().fg(theme::fg()).bold());
+    let dim = |s: String| Span::styled(s, Style::new().fg(theme::muted()));
+    let good = |s: &str| Span::styled(s.to_string(), Style::new().fg(theme::green()));
+    let bad = |s: String| Span::styled(s, Style::new().fg(theme::red()).bold());
+    let mut out = Vec::new();
+    for (mount, fs) in &h.readonly {
+        out.push(Line::from(vec![label(mount.clone()), dim(format!("{fs}  ")), bad("READ-ONLY: the kernel remounted it after an error".into())]));
+    }
+    for r in &h.raids {
+        let state = match (&r.problem, &r.progress) {
+            (Some(p), _) => bad(p.clone()),
+            (None, Some(p)) => Span::styled(format!("ok · {p}"), Style::new().fg(theme::yellow())),
+            (None, None) => good("ok"),
+        };
+        out.push(Line::from(vec![label(r.name.clone()), dim(format!("{:<8}{}/{} devices  ", r.level, r.have, r.want)), state]));
+    }
+    for (pool, state) in &h.zfs {
+        out.push(Line::from(vec![label(pool.clone()), dim("zfs     ".into()), bad(state.clone())]));
+    }
+    for d in &h.smart {
+        let temp = d.temp_c.map_or(String::new(), |t| format!("{t}°C  "));
+        let notes = if d.notes.is_empty() { String::new() } else { format!("{}  ", d.notes.join(", ")) };
+        let state = match (&d.problem, d.passed) {
+            (Some(p), _) => bad(p.clone()),
+            (None, Some(true)) => good("SMART ok"),
+            _ => dim("no SMART verdict".into()),
+        };
+        out.push(Line::from(vec![label(d.dev.clone()), dim(format!("{}  {temp}{notes}", crate::util::truncate(&d.model, 24))), state]));
+    }
+    for n in &h.nfs {
+        let state = if n.silent {
+            bad("NOT ANSWERING: requests are waiting".into())
+        } else if n.timeouts > 0 || n.retrans_per_s > 0.0 {
+            bad(format!("{} timeouts · {:.1} retransmits/s", n.timeouts, n.retrans_per_s))
+        } else {
+            good("ok")
+        };
+        let rtt = Span::styled(format!("rtt {:.1} ms  wait {:.1} ms  ", n.rtt_ms, n.exe_ms), Style::new().fg(theme::heat(n.exe_ms.min(100.0))));
+        out.push(Line::from(vec![label(n.mount.clone()), dim(format!("{} {}  {:.0} ops/s  ", n.fstype, crate::util::truncate(&n.export, 28), n.ops_per_s)), rtt, state]));
+    }
+    for note in &h.notes {
+        out.push(Line::styled(format!(" {note}"), Style::new().fg(theme::dim())));
+    }
+    // Only a note and nothing to show: don't spend a panel on it.
+    if out.len() == h.notes.len() && h.raids.is_empty() && h.nfs.is_empty() {
+        out.clear();
+    }
+    out
+}
+
 pub fn storage(f: &mut Frame, app: &mut App, area: Rect) {
     let s = &app.sampler;
     let fs_h = (s.disks_info.len() as u16 + 3).min((area.height / 3).max(5));
     let dev_h = if s.diskio.devices.is_empty() { 0 } else { (s.diskio.devices.len() as u16 + 3).min(area.height / 4).max(4) };
-    let [disks, devices, bottom] =
-        Layout::vertical([Constraint::Length(fs_h), Constraint::Length(dev_h), Constraint::Min(6)]).areas(area);
+    let health = storage_health(app);
+    let health_h = if health.is_empty() { 0 } else { (health.len() as u16 + 2).min((area.height / 4).max(3)) };
+    let [disks, devices, health_area, bottom] =
+        Layout::vertical([Constraint::Length(fs_h), Constraint::Length(dev_h), Constraint::Length(health_h), Constraint::Min(6)]).areas(area);
+    if health_h > 0 {
+        f.render_widget(Paragraph::new(health).block(panel("raid · smart · nfs · read-only", theme::teal())), health_area);
+    }
 
     // Filesystems: space and inodes.
     let bar_w = 20;
