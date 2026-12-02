@@ -736,7 +736,8 @@ impl Sampler {
         self.cpu_freq = self.sys.cpus().first().map(|c| c.frequency()).unwrap_or(0);
         // User / system / iowait / steal, over about a second.
         #[cfg(target_os = "linux")]
-        if self.cpu_raw.is_none_or(|(t, _)| self.clock - t >= 0.9) {
+        // (The first split comes with the second sample, however soon: a report samples for less than a second.)
+        if self.cpu_split.is_none() || self.cpu_raw.is_none_or(|(t, _)| self.clock - t >= 0.9) {
             use std::io::Read;
             let mut head = [0u8; 256];
             let n = std::fs::File::open("/proc/stat").and_then(|mut f| f.read(&mut head)).unwrap_or(0);
